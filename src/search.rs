@@ -411,7 +411,7 @@ impl Ticket {
 }
 
 /// Live search state owned by the application.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct SearchState {
     pub query: Query,
     pub matches: MatchSet,

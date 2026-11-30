@@ -325,6 +325,8 @@ pub enum ConfirmAction {
         path: PathBuf,
         expected: (SystemTime, u64),
     },
+    /// Dismiss a persistent informational/error dialog.
+    Dismiss,
     /// Pick an indentation from a menu; the choice is the item index.
     SetIndent,
 }

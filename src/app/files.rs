@@ -1242,6 +1242,9 @@ pub(crate) fn handle_confirm(app: &mut App, action: ConfirmAction, choice: usize
             app.remove_buffer(idx);
         }
         (ConfirmAction::CloseBuffer(_), _) => app.ui.overlay = Overlay::None,
+        (ConfirmAction::Dismiss, _) => {
+            app.ui.overlay = Overlay::None;
+        }
         (ConfirmAction::SetIndent, choice) => {
             app.ui.overlay = Overlay::None;
             let current = app.indent_style();

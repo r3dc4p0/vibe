@@ -5,7 +5,7 @@ task ID below; a task either has a regression test, a passing lock test, or an
 explicit future verification method. Statuses describe **current evidence**, not
 intent.
 
-Last updated: 2026-11-30 (Phase 1 packet 1.1).
+Last updated: 2026-11-30 (Phase 1 packet 1.3).
 
 ## Baseline (recorded before any test was added)
 
@@ -40,7 +40,8 @@ the focused tests below were run.
 | Phase 0 independent review (GLM) | **Passed**: all seven P0 reproductions re-verified against `c4b8f34` |
 | Phase 1 packet 1.1 focused gates | `tests/p0_save_as.rs` 14/14, `editing_core` 27/27, `workflow` 25/25, `watch` 8/8 |
 | Phase 1 packet 1.2a focused gates | `tests/p0_save_flows.rs` 12/12, `p0_save_as` 14/14, `workflow` 25/25, `watch` 8/8, `recovery` 10/10 |
-| Phase 1 packet 1.2b focused gates | `tests/p0_save_flows.rs` 25/25, `p0_save_as` 18/18, `workflow` 25/25, `watch` 8/8, `recovery` 10/10; three intentional P0 reds remain (`P0-REPLACE-01`, `P0-ATOMIC-02/03`) |
+| Phase 1 packet 1.2b focused gates | `tests/p0_save_flows.rs` 25/25, `p0_save_as` 18/18, `workflow` 25/25, `watch` 8/8, `recovery` 10/10 |
+| Phase 1 packet 1.3 focused gates | library 333/333 (6 Replace All regressions), `features` 24/24, `multi_cursor` 19/19, `search_large` 7/7, `workflow` 25/25; two atomic reds remain (`P0-ATOMIC-02/03`) |
 
 ## Phase checklist
 
@@ -50,7 +51,7 @@ the focused tests below were run.
 | 1.1 | Transactional, conflict-safe Save As + untitled save-close | Phase 1 subagent | Complete | `P0-SAVEAS-01..09`; 14 focused tests green | self-reviewed; independent review pending |
 | 1.2a | Save All / Quit All: modified-only, non-forced, cannot exit dirty | Phase 1 subagent | Complete | `P0-SAVEALL-01/02`, `P0-QUITALL-01/03/04/05`; 12 focused tests green | self-reviewed; independent review pending |
 | 1.2b | Unnamed Save As and conflict continuation in batch flows | Phase 1 subagent | Complete | `P0-SAVEALL-03`, `P0-QUITALL-06/07/08`; 25 batch + 18 Save As focused tests green | self-reviewed; pending GLM re-review |
-| 1.3 | Replace All capped-rescan behaviour | TBD | Not started | `P0-REPLACE-01` red | pending |
+| 1.3 | Replace All capped-rescan behaviour | Phase 1 subagent | Complete | `P0-REPLACE-01/02/03`; 6 focused lib regressions green | self-reviewed; pending GLM review |
 | 1.4 | Atomic-save hardening | TBD | Not started | `P0-ATOMIC-01..04` | pending |
 | 2+ | Domain audits | TBD | Not started | matrix rows marked Pending audit | pending |
 
@@ -87,7 +88,9 @@ test reaches yet.
 | `P0-QUITALL-07` | Quit All cannot resume after a conflict decision | **Fixed / Locked** | `quit_all_conflict_accept_then_unnamed_then_success` and `quit_all_conflict_reload_continues_and_exits` pass: accepted overwrite and explicit reload resume the batch and exit only when clean. | self |
 | `P0-QUITALL-08` | Pending Quit All leaks into ordinary Save As after cancellation/failure | **Fixed / Locked** | `ordinary_save_as_after_cancelled_quit_all_does_not_quit` plus unnamed cancel/write-failure and conflict-cancel tests pass: every exit clears the pending batch, keeps `running=true` and text available. | self |
 | `P0-QUITALL-09` | Ordinary Ctrl+Q save-all has different unnamed/conflict behavior or leaks its quit intent | **Fixed / Locked** | `normal_quit_save_all_chains_unnamed_buffer_and_can_be_cancelled`, `normal_quit_save_all_accepts_conflict_then_saves_later_buffer`, `normal_quit_save_all_conflict_cancel...`, and `escaping_the_quit_prompt_does_not_quit_when_closing_the_last_tab` pass. | self |
-| `P0-REPLACE-01` | Replace All edits a prefix when the confirming full rescan is still capped | **Reproduced** (reduced-budget seam) | `src/app/prompts.rs::app::prompts::p0_regression::replace_all_does_not_edit_a_prefix_after_a_capped_full_rescan` FAILED: with 10 matches and a budget of 3 the document became `z z z a a a a a a a`. Production uses `FULL_MATCHES = 4_000_000`; the branch is identical. Real 4M-scale run not executed (memory/time). | self |
+| `P0-REPLACE-01` | Replace All edits a prefix when the confirming full rescan is still capped | **Fixed / Locked** | `replace_all_does_not_edit_a_prefix_after_a_capped_full_rescan` passes: over-cap performs zero edits, restores the pre-attempt search state, and opens a persistent actionable error. |
+| `P0-REPLACE-02` | Exact-cap scans are wrongly refused or over-cap scans are allowed | **Fixed / Locked** | `replace_all_proceeds_when_the_full_scan_exactly_fills_the_budget` and the over-cap regression pass. The confirming scan probes `full_limit + 1`, so exactly the budget proceeds and one more refuses. |
+| `P0-REPLACE-03` | Valid Replace All loses captures/undo/multiline/multicursor or leaves stale search | **Locked** | Capture/backreference, multiline regex, extra-caret, one-undo, zero-match and refreshed-search tests pass; `features` and `multi_cursor` suites remain green. |
 | `P0-ATOMIC-01` | Temp file is created with umask permissions and chmodded only after write+fsync, so a private target is briefly exposed | **Unresolved (inspection)** | `filesystem::save`: `OpenOptions::create_new` (0666 & ~umask) → `write_all` → `sync_all` → `set_permissions(target mode)`. Source comment claims "no window". No deterministic observation without a test hook. | self; needs Phase 1 test hook |
 | `P0-ATOMIC-02` | Atomic rename breaks hard links | **Reproduced (red test); policy resolved** | `tests/p0_atomic_save.rs::atomic_save_updates_every_hard_link_to_the_file` FAILED: sibling link still read `old\n`, primary read `new\n`. Policy: **safe actionable refusal** when the target has `nlink > 1`; all links must remain unchanged. The current red test encodes the earlier "preserve every link" expectation and will be replaced with the refusal assertion in the atomic-save packet. | self; policy set |
 | `P0-ATOMIC-03` | A dangling symlink is replaced by a regular file instead of being followed | **Reproduced** | `tests/p0_atomic_save.rs::atomic_save_follows_a_dangling_symlink_instead_of_replacing_it` FAILED: `symlink_metadata().file_type().is_symlink()` was false and the target was never created. `canonicalize` fails for a dangling link, so the link itself is renamed over. | self |
@@ -156,6 +159,22 @@ cargo test --lib -- --test-threads=1
   327 passed; 1 failed (the known P0-REPLACE-01 red), 0 ignored
 ```
 
+```
+# Phase 1 packet 1.3 (after implementation)
+cargo test --lib -- --test-threads=1
+  333 passed; 0 failed; 0 ignored
+
+cargo test --test workflow --test search_large --test features --test multi_cursor -- --test-threads=1
+  25 passed; 0 failed   (workflow)
+   7 passed; 0 failed   (search_large)
+  24 passed; 0 failed   (features)
+  19 passed; 0 failed   (multi_cursor)
+
+cargo test --test p0_save_as --test p0_save_flows -- --test-threads=1
+  18 passed; 0 failed   (p0_save_as smoke)
+  25 passed; 0 failed   (p0_save_flows smoke)
+```
+
 ```text
 # Phase 0 historical results (before packet 1.1)
 cargo test --test p0_save_as -- --test-threads=1
@@ -200,7 +219,7 @@ their guarantees. Each row names the intended first verification method.
 | Clipboard | — | `tests/clipboard.rs` not audited | Pending audit |
 | Autopairs | — | `tests/autopair.rs` not audited | Pending audit |
 | Multicursor | — | `tests/multi_cursor.rs` not audited | Pending audit |
-| Search | `P0-REPLACE-01` | focused Replace All repro + existing `tests/search_large.rs` (rescan past live cap) | P0 populated |
+| Search | `P0-REPLACE-01/02/03` | capped/complete boundary, persistent refusal, captures, multiline, multicursor, undo and refreshed search green; existing large-search suite green | P0 populated; 1.3 complete |
 | Files / tabs | `P0-SAVEAS-01..10`, `P0-SAVEALL-01..03`, `P0-QUITALL-01..09` | Save As, Save All and Quit All flows green, including unnamed/conflict continuation | P0 populated; 1.1 + 1.2a/b complete |
 | Encodings / EOL | `P0-ATOMIC-05/06` | UTF-16 LE BOM + CRLF, mixed CR+LF lock tests; existing unit tests | P0 populated |
 | Recovery | — | `tests/recovery.rs` not audited | Pending audit |
@@ -219,15 +238,16 @@ their guarantees. Each row names the intended first verification method.
 
 1. **Intentionally red tests.** Phase 0 ended with **seven** failing tests (the
    earlier "six" was a documentation error). Packet 1.1 fixed the two Save As
-   reds and packet 1.2a fixed the two batch reds; **three remain**:
-   `P0-REPLACE-01` and `P0-ATOMIC-02/03`. They must not be merged to a green
+   reds, packet 1.2a fixed the two batch reds and packet 1.3 fixed Replace All;
+   **two remain**: `P0-ATOMIC-02/03`. They must not be merged to a green
    branch until their packets land, or must be quarantined explicitly by the
    integrator. The full suite was not rerun after adding them.
-2. **Replace All seam.** `replace_all_with` was split into a private
-   `replace_all_with_full_limit` solely so a unit test can inject a small budget.
-   Production behaviour is unchanged. The real `FULL_MATCHES` path is not
-   exercised at 4M scale; a Phase 1 fix must decide between refusing the
-   operation with a clear message or chunking/committing progressively.
+2. **Replace All seam.** `replace_all_with` uses a private
+   `replace_all_with_full_limit` seam so tests can inject a small budget; the
+   confirming scan probes `full_limit + 1`, so exactly-at-cap proceeds and
+   over-cap refuses with zero edits and a persistent error. Production's
+   4,000,000 threshold is the same branch but was not run at real scale; the
+   reduced-budget regressions are the evidence.
 3. **Hard links — resolved policy.** Refuse safely and actionably when the
    destination has `nlink > 1`; do not rewrite in place and do not break the
    other links. All link contents stay unchanged. The existing red test still
@@ -297,8 +317,9 @@ Bounded, independently reviewable, each starting from the red tests:
 2b. **Batch continuation — 1.2b done.** Chain unnamed buffers through the
    transactional Save As and resume Quit All after accepted conflicts and explicit
    reloads, keyed by document id. Save All pauses with an explicit repeat message.
-3. **Replace All cap.** Refuse or chunk when the confirming scan is still
-   truncated; add a real-scale or reduced-budget test. Targets `P0-REPLACE-01`.
+3. **Replace All cap — done in packet 1.3.** Probe one past the budget; exactly
+   at the cap proceeds, over the cap makes zero edits and keeps a persistent
+   error. Targets `P0-REPLACE-01/02/03`.
 4. **Atomic-save hardening.** Create temp with the target mode at open time;
    propagate chmod/dir-fsync errors; implement the resolved hard-link refusal
    policy (`nlink > 1` → actionable error, all links unchanged) and preserve
@@ -363,6 +384,20 @@ Phase 1 packet 1.2b (batch continuation):
   cancelled Quit All. `tests/p0_save_as.rs` adds 4 named Save-and-close conflict
   tests (overwrite/cancel/reload/failure).
 
-No dependency was changed; no commit, tag, push or publish was performed. Replace
-All, `filesystem.rs`, atomic tests, recovery internals and site code were not
-modified. Save As and untitled Save-and-close behavior remain green.
+Phase 1 packet 1.3 (Replace All):
+
+- `src/app/prompts.rs` — confirming rescan probes `full_limit + 1`; over-cap
+  restores the pre-attempt `SearchState`, makes zero edits and opens a
+  persistent dismissible error. `replace_all_with` returns whether it applied,
+  so the replace bar is not restored over the refusal.
+- `src/search.rs` — `SearchState` is cloneable for exact pre-attempt snapshot
+  restore; no search algorithm change.
+- `src/ui/mod.rs` / `src/app/files.rs` — minimal `ConfirmAction::Dismiss` for
+  the persistent error dialog.
+- `src/app/prompts.rs` tests — 6 regressions for over-cap refusal, exact-cap
+  proceed, zero matches, captures/backrefs, multiline regex, extra carets, one
+  undo and refreshed search.
+
+No dependency was changed; no commit, tag, push or publish was performed.
+`filesystem.rs`, atomic tests, recovery internals and site code were not
+modified. Save As and Save All/Quit All behavior remain green in smoke tests.

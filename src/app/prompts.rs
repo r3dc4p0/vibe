@@ -463,29 +463,61 @@ impl App {
         self.replace_all_with(&replacement, regex);
     }
 
-    pub(crate) fn replace_all_with(&mut self, replacement: &str, regex: bool) {
-        self.replace_all_with_full_limit(replacement, regex, search::FULL_MATCHES);
+    pub(crate) fn replace_all_with(&mut self, replacement: &str, regex: bool) -> bool {
+        self.replace_all_with_full_limit(replacement, regex, search::FULL_MATCHES)
     }
 
     /// `full_limit` is the budget for the confirming rescan. Production always
     /// passes [`search::FULL_MATCHES`]; the P0 regression test passes a tiny
-    /// budget so the "still capped after the full scan" branch can be reached
-    /// without building a four-million-match document.
-    fn replace_all_with_full_limit(&mut self, replacement: &str, regex: bool, full_limit: usize) {
+    /// budget so the boundary can be reached without a multi-gigabyte fixture.
+    ///
+    /// Returns `false` only when the operation was refused because completeness
+    /// could not be proven; the caller must then leave the persistent error
+    /// dialog in place instead of restoring the replace bar.
+    fn replace_all_with_full_limit(
+        &mut self,
+        replacement: &str,
+        regex: bool,
+        full_limit: usize,
+    ) -> bool {
         let replacement = replacement.to_string();
         let Some(idx) = self.active_index() else {
-            return;
+            return true;
         };
         // Replacing the truncated prefix and reporting its length would be a
         // silent partial edit, so finish the scan first. This is the one place
         // a blocking scan is acceptable: applying millions of edits blocks
         // anyway, and a wrong answer here corrupts the file.
         if self.search.matches.truncated {
-            self.search.rescan_with(&self.buffers[idx], full_limit);
+            // Probe one past the budget: exactly `full_limit` matches is a
+            // complete answer and may proceed; `full_limit + 1` proves the file
+            // is over the cap and must be refused.
+            let prior = self.search.clone();
+            self.search
+                .rescan_with(&self.buffers[idx], full_limit.saturating_add(1));
+            if self.search.matches.truncated {
+                // The attempt changed nothing: put the visible search state
+                // back exactly as it was before the rescan.
+                self.search = prior;
+                let message = format!(
+                    "Replace All stopped: the document has more than {full_limit} matches. \
+                     No text was changed. Narrow the search (whole word, case, a longer \
+                     query) or replace a smaller part."
+                );
+                self.error(message.clone());
+                self.ui.overlay = Overlay::Confirm(Confirm {
+                    title: "Replace All stopped".to_string(),
+                    prompt: message,
+                    items: vec!["OK".to_string()],
+                    selected: 0,
+                    action: ConfirmAction::Dismiss,
+                });
+                return false;
+            }
         }
         if self.search.ranges().is_empty() {
             self.info("No matches to replace");
-            return;
+            return true;
         }
         let ranges: Vec<std::ops::Range<usize>> = self.search.ranges().to_vec();
         let source = self.buffers[idx].text();
@@ -503,6 +535,7 @@ impl App {
         self.buffers[idx].apply_batch(edits, cursor);
         self.after_edit();
         self.success(format!("Replaced {count} occurrence(s)"));
+        true
     }
 
     // ------------------------------------------------------- overlay input
@@ -905,8 +938,7 @@ fn replace_key(app: &mut App, r: &mut ReplaceBar, key: &KeyEvent) -> bool {
         }
         KeyCode::Enter if alt => {
             let (replacement, regex) = (r.replace.value().to_string(), r.regex);
-            app.replace_all_with(&replacement, regex);
-            return true;
+            return app.replace_all_with(&replacement, regex);
         }
         KeyCode::Enter => {
             if r.focus_replace {
@@ -1093,31 +1125,167 @@ fn parse_line_col(value: &str) -> Option<(usize, Option<usize>)> {
 #[cfg(test)]
 mod p0_regression {
     use super::*;
-    use crate::buffer::Document;
+    use crate::buffer::{Caret, Document};
     use crate::config::Config;
+    use crate::ui::Level;
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 
-    /// Replace All refuses to leave a partially rewritten document when the
-    /// confirming scan is still capped. Production's cap is
-    /// [`search::FULL_MATCHES`] (four million); the test injects a budget of
-    /// three so the branch is reachable without a multi-gigabyte fixture.
+    fn app_with(body: &str) -> App {
+        let mut app = App::headless(std::env::temp_dir(), Config::default());
+        app.buffers[0] = Document::from_text(body, None);
+        app
+    }
+
+    fn prime(app: &mut App, query: Query, limit: usize) {
+        app.search.query = query;
+        app.search.active = true;
+        app.search.rescan_with(&app.buffers[0], limit);
+    }
+
+    fn dismiss(app: &mut App) {
+        app.handle_event(Event::Key(KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+        )));
+    }
+
+    /// The original red: over the budget must make zero edits, preserve the
+    /// visible search state, and leave a persistent actionable error.
     #[test]
     fn replace_all_does_not_edit_a_prefix_after_a_capped_full_rescan() {
-        let mut app = App::headless(std::env::temp_dir(), Config::default());
         let body = "a a a a a a a a a a";
-        app.buffers[0] = Document::from_text(body, None);
-        app.search.query = Query::literal("a");
-        app.search.rescan_with(&app.buffers[0], 3);
+        let mut app = app_with(body);
+        prime(&mut app, Query::literal("a"), 3);
+        let prior_ranges = app.search.matches.ranges.clone();
+        let prior_current = app.search.matches.current;
+        let prior_truncated = app.search.matches.truncated;
+        let prior_error = app.search.matches.error.clone();
+        let prior_origin = app.search.origin;
+        assert!(prior_truncated, "fixture must leave the search capped");
+
+        let applied = app.replace_all_with_full_limit("z", false, 3);
+
+        assert!(!applied, "an incomplete scan is refused");
+        assert_eq!(app.buffers[0].text(), body, "zero document edits");
+        assert_eq!(app.search.query, Query::literal("a"));
+        assert_eq!(app.search.matches.ranges, prior_ranges);
+        assert_eq!(app.search.matches.current, prior_current);
+        assert_eq!(app.search.matches.truncated, prior_truncated);
+        assert_eq!(app.search.matches.error, prior_error);
+        assert_eq!(app.search.origin, prior_origin);
+        assert!(app.search.active);
+
+        let prompt = match &app.ui.overlay {
+            Overlay::Confirm(c) => c.prompt.clone(),
+            other => panic!("expected a persistent error dialog, got {:?}", other.kind()),
+        };
+        assert!(prompt.contains("more than 3 matches"), "{prompt}");
+        assert!(prompt.contains("No text was changed"), "{prompt}");
+        assert_eq!(app.last_level(), Some(Level::Error));
         assert!(
-            app.search.matches.truncated,
-            "fixture must leave the search capped"
+            app.last_message()
+                .unwrap_or_default()
+                .contains("Replace All"),
+            "the status text is actionable: {:?}",
+            app.last_message()
         );
 
-        app.replace_all_with_full_limit("z", false, 3);
+        // It is an overlay, not a four-second toast: message pruning does not
+        // remove it.
+        app.ui.prune();
+        assert!(matches!(app.ui.overlay, Overlay::Confirm(_)));
 
-        assert_eq!(
-            app.buffers[0].text(),
-            body,
-            "a rescan that is still capped must not apply a prefix of the replacements"
+        dismiss(&mut app);
+        assert!(matches!(app.ui.overlay, Overlay::None));
+        assert_eq!(app.buffers[0].text(), body);
+    }
+
+    #[test]
+    fn replace_all_proceeds_when_the_full_scan_exactly_fills_the_budget() {
+        let mut app = app_with("a a a");
+        prime(&mut app, Query::literal("a"), 3);
+        assert!(app.search.matches.truncated, "three is the live cap");
+
+        let applied = app.replace_all_with_full_limit("z", false, 3);
+
+        assert!(applied, "exactly three is a complete answer");
+        assert_eq!(app.buffers[0].text(), "z z z");
+        assert_eq!(app.last_message(), Some("Replaced 3 occurrence(s)"));
+        assert!(matches!(app.ui.overlay, Overlay::None));
+    }
+
+    #[test]
+    fn replace_all_with_zero_matches_changes_nothing() {
+        let mut app = app_with("b b");
+        prime(&mut app, Query::literal("a"), 3);
+        assert!(app.search.matches.ranges.is_empty());
+
+        let applied = app.replace_all_with_full_limit("z", false, 3);
+
+        assert!(applied, "no matches is handled, not refused");
+        assert_eq!(app.buffers[0].text(), "b b");
+        assert_eq!(app.last_message(), Some("No matches to replace"));
+        assert!(matches!(app.ui.overlay, Overlay::None));
+        assert!(app.search.matches.ranges.is_empty());
+    }
+
+    #[test]
+    fn replace_all_expands_regex_captures_and_undoes_as_one_step() {
+        let mut app = app_with("ab ab");
+        let query = Query {
+            text: "(a)(b)".to_string(),
+            regex: true,
+            case_sensitive: true,
+            whole_word: false,
+        };
+        prime(&mut app, query, 100);
+
+        assert!(app.replace_all_with_full_limit("$2$1", true, 100));
+
+        assert_eq!(app.buffers[0].text(), "ba ba");
+        assert!(app.buffers[0].undo(), "one undo restores the batch");
+        assert_eq!(app.buffers[0].text(), "ab ab");
+        assert!(!app.buffers[0].can_undo(), "no second step was created");
+    }
+
+    #[test]
+    fn replace_all_handles_multiline_regex_matches() {
+        let mut app = app_with("a\nb\na\nb");
+        let query = Query {
+            text: "a\nb".to_string(),
+            regex: true,
+            case_sensitive: true,
+            whole_word: false,
+        };
+        prime(&mut app, query, 100);
+
+        assert!(app.replace_all_with_full_limit("X", true, 100));
+
+        assert_eq!(app.buffers[0].text(), "X\nX");
+        assert!(app.buffers[0].undo());
+        assert_eq!(app.buffers[0].text(), "a\nb\na\nb");
+    }
+
+    #[test]
+    fn replace_all_with_extra_carets_applies_once_and_leaves_refreshed_search() {
+        let mut app = app_with("a a a");
+        app.buffers[0].set_cursor(0);
+        assert!(app.buffers[0].add_caret(Caret::at(4)));
+        assert_eq!(app.buffers[0].caret_count(), 2);
+        prime(&mut app, Query::literal("a"), 100);
+
+        assert!(app.replace_all_with_full_limit("z", false, 100));
+
+        assert_eq!(app.buffers[0].text(), "z z z", "no duplicated caret edits");
+        assert_eq!(app.buffers[0].caret_count(), 1);
+        assert_eq!(app.search.query, Query::literal("a"));
+        assert!(
+            app.search.matches.ranges.is_empty(),
+            "the search refreshed to no old matches"
         );
+        assert!(!app.search.matches.truncated);
+
+        assert!(app.buffers[0].undo());
+        assert_eq!(app.buffers[0].text(), "a a a");
     }
 }
