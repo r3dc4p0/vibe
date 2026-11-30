@@ -1710,6 +1710,7 @@ dependencies = [
  "ratatui",
  "regex",
  "ropey",
+ "rustix",
  "serde",
  "signal-hook",
  "tempfile",

@@ -150,11 +150,28 @@ words and the first keystroke splits the group apart.
 
 ### Atomic saving
 
-`filesystem::save` writes to a temporary file in the same directory, `fsync`s it,
-copies the original permissions, renames it over the target and then `fsync`s the
-directory. A crash therefore leaves either the old file or the new one, never a
-truncated one. The buffer is only marked clean *after* the rename succeeds — the
-editor never claims a save it did not perform.
+`filesystem::save` writes to a temporary file in the same directory with a mode
+no broader than the target (0600 for a new file), copies ownership and the
+platform-supported xattrs/ACL, applies the final mode, `fsync`s it, and then
+publishes it. Existing targets are replaced with `std::fs::rename`; a new Save
+As target is published with `fs::hard_link`, which fails atomically if a
+destination appeared in the meantime. Successful publication is followed by a
+directory `fsync`. A crash therefore leaves either the old file or the new one,
+never a truncated one. The buffer is only marked clean *after* publication and
+the required durability steps succeed — the editor never claims a save it did
+not perform.
+
+Unix metadata copying uses safe `rustix` xattr/fchown APIs; macOS ACLs use one
+narrowly scoped `fcopyfile(COPYFILE_ACL)` wrapper because ACLs are not exposed
+through the xattr list. Metadata is preserve-or-refuse: `security.*`,
+`system.posix_acl_*`, every other xattr, and foreign owner/group are copied when
+the kernel permits. An EPERM/EACCES or any read/copy/chown failure fails the
+save and cleans the temp. A writable shared-group file whose ownership cannot be
+preserved is intentionally refused; this availability tradeoff is safer than
+publishing with a lost ACL, label or owner. On Windows, current stable
+`std::fs::rename` is documented to replace an existing destination and is the
+replacement mechanism, but Windows metadata is not guaranteed and runtime
+validation is deferred to the Phase 7 CI gate.
 
 The file's EOL style and encoding are properties of the document, applied on
 write, so a CRLF file stays CRLF after editing.

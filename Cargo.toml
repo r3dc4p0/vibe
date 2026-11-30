@@ -42,6 +42,7 @@ tracing-appender = "0.2"
 arboard = { version = "3", default-features = false }
 dirs = "6"
 notify = "8"
+rustix = { version = "1.1", default-features = false, features = ["fs", "std"] }
 signal-hook = "0.3"
 
 # Text utilities

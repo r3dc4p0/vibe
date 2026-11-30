@@ -75,18 +75,19 @@ fn atomic_save_preserves_existing_permissions() {
     {
         use std::os::unix::fs::PermissionsExt;
         let scratch = Scratch::new();
+        use std::os::unix::fs::MetadataExt;
         let path = scratch.file("secret.txt", "secret\n");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("chmod fixture");
+        let before = fs::metadata(&path).expect("before metadata");
 
         filesystem::save(&path, "still secret\n", Eol::Lf, Encoding::Utf8, false)
             .expect("save fixture");
 
-        let mode = fs::metadata(&path)
-            .expect("stat saved file")
-            .permissions()
-            .mode()
-            & 0o777;
+        let after = fs::metadata(&path).expect("stat saved file");
+        let mode = after.permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "the saved file keeps its private mode");
+        assert_eq!(after.uid(), before.uid(), "owner is preserved");
+        assert_eq!(after.gid(), before.gid(), "group is preserved");
     }
 }
 
@@ -292,4 +293,113 @@ fn atomic_save_follows_an_absolute_dangling_symlink_across_directories() {
             "no temp artifact beside the resolved target"
         );
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn atomic_save_preserves_user_xattrs() {
+    use rustix::fs::{getxattr, setxattr, XattrFlags};
+
+    let scratch = Scratch::new();
+    let path = scratch.file("tagged.txt", "old\n");
+    let name = if cfg!(target_os = "macos") {
+        "com.vibe.test"
+    } else {
+        "user.vibe.test"
+    };
+    let expected = vec![b'x'; 5000];
+    setxattr(&path, name, &expected, XattrFlags::empty()).expect("set fixture xattr");
+
+    filesystem::save(&path, "new\n", Eol::Lf, Encoding::Utf8, false).expect("save fixture");
+
+    let mut value = vec![0u8; 8192];
+    let len = getxattr(&path, name, &mut value).expect("read xattr after save");
+    assert_eq!(&value[..len], expected, "the target xattr is preserved");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn atomic_save_round_trips_a_target_with_no_xattrs() {
+    use rustix::buffer::spare_capacity;
+    use rustix::fs::listxattr;
+
+    let scratch = Scratch::new();
+    let path = scratch.file("plain.txt", "old\n");
+    let mut before = Vec::<u8>::with_capacity(1024);
+    let before_len = listxattr(&path, spare_capacity(&mut before)).expect("list before");
+    assert_eq!(before_len, 0, "fixture starts with no xattrs");
+
+    filesystem::save(&path, "new\n", Eol::Lf, Encoding::Utf8, false).expect("save fixture");
+
+    let mut after = Vec::<u8>::with_capacity(1024);
+    let after_len = listxattr(&path, spare_capacity(&mut after)).expect("list after");
+    assert_eq!(after_len, 0, "no xattrs are introduced by the save");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn atomic_save_does_not_add_new_user_xattrs_on_macos() {
+    use rustix::buffer::spare_capacity;
+    use rustix::fs::{getxattr, listxattr, setxattr, XattrFlags};
+
+    fn names(path: &Path) -> Vec<Vec<u8>> {
+        let mut buf = Vec::<u8>::with_capacity(1024);
+        let len = listxattr(path, spare_capacity(&mut buf)).expect("list xattrs");
+        buf.truncate(len);
+        buf.split(|b| *b == 0)
+            .filter(|name| !name.is_empty())
+            .map(|name| name.to_vec())
+            .collect()
+    }
+
+    let scratch = Scratch::new();
+    let path = scratch.file("plain.txt", "old\n");
+    let name = "user.vibe.preserve";
+    setxattr(&path, name, b"keep", XattrFlags::empty()).expect("set fixture user xattr");
+    let before = names(&path);
+
+    filesystem::save(&path, "new\n", Eol::Lf, Encoding::Utf8, false).expect("save fixture");
+
+    let mut value = [0u8; 16];
+    let len = getxattr(&path, name, &mut value).expect("preexisting user xattr survives");
+    assert_eq!(&value[..len], b"keep");
+
+    let after = names(&path);
+    let added_user: Vec<String> = after
+        .iter()
+        .filter(|name| name.starts_with(b"user.") && !before.contains(name))
+        .map(|name| String::from_utf8_lossy(name).into_owned())
+        .collect();
+    assert!(
+        added_user.is_empty(),
+        "saving must not add user.* xattrs: {added_user:?}"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn atomic_save_preserves_macos_acl() {
+    use std::process::Command;
+
+    let scratch = Scratch::new();
+    let path = scratch.file("acl.txt", "old\n");
+    let status = Command::new("chmod")
+        .args(["+a", "everyone allow read"])
+        .arg(&path)
+        .status()
+        .expect("run chmod +a");
+    assert!(status.success(), "fixture ACL was applied");
+
+    filesystem::save(&path, "new\n", Eol::Lf, Encoding::Utf8, false).expect("save fixture");
+
+    let output = Command::new("ls")
+        .arg("-le")
+        .arg(&path)
+        .output()
+        .expect("run ls -le");
+    let listing = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        listing.contains("everyone allow read"),
+        "ACL survives save: {listing}"
+    );
 }

@@ -394,6 +394,7 @@ pub(crate) enum SavePrecondition {
 /// This is a narrow fault-injection seam, not a user-facing mode: production
 /// never sets it, and the failure is consumed by the next save attempt.
 #[doc(hidden)]
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SaveFailureStage {
     Open,
@@ -404,6 +405,9 @@ pub enum SaveFailureStage {
     Rename,
     DirSync,
     HardLink,
+    Chown,
+    Xattr,
+    Acl,
 }
 
 #[doc(hidden)]
@@ -525,6 +529,15 @@ trait SaveOps {
     fn link_count(&self, path: &Path) -> io::Result<u64> {
         link_count(path)
     }
+    fn chown_temp(&self, _file: &File, _uid: u32, _gid: u32) -> io::Result<()> {
+        Ok(())
+    }
+    fn copy_xattrs(&self, _from: &Path, _to: &Path) -> io::Result<()> {
+        Ok(())
+    }
+    fn copy_acl(&self, _from: &Path, _to: &File) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 struct FailingSaveOps(SaveFailureStage);
@@ -592,6 +605,27 @@ impl SaveOps for FailingSaveOps {
         }
         RealSaveOps.hard_link(from, to)
     }
+
+    fn chown_temp(&self, file: &File, uid: u32, gid: u32) -> io::Result<()> {
+        if self.0 == SaveFailureStage::Chown {
+            return Err(injected_save_failure(self.0));
+        }
+        RealSaveOps.chown_temp(file, uid, gid)
+    }
+
+    fn copy_xattrs(&self, from: &Path, to: &Path) -> io::Result<()> {
+        if self.0 == SaveFailureStage::Xattr {
+            return Err(injected_save_failure(self.0));
+        }
+        RealSaveOps.copy_xattrs(from, to)
+    }
+
+    fn copy_acl(&self, from: &Path, to: &File) -> io::Result<()> {
+        if self.0 == SaveFailureStage::Acl {
+            return Err(injected_save_failure(self.0));
+        }
+        RealSaveOps.copy_acl(from, to)
+    }
 }
 
 fn injected_save_failure(stage: SaveFailureStage) -> io::Error {
@@ -654,6 +688,116 @@ impl SaveOps for RealSaveOps {
     fn remove_temp(&self, path: &Path) -> io::Result<()> {
         fs::remove_file(path)
     }
+
+    fn chown_temp(&self, file: &File, uid: u32, gid: u32) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            use rustix::fs::{fchown, Gid, Uid};
+            fchown(file, Some(Uid::from_raw(uid)), Some(Gid::from_raw(gid)))
+                .map_err(io::Error::from)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (file, uid, gid);
+            Ok(())
+        }
+    }
+
+    fn copy_xattrs(&self, from: &Path, to: &Path) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            copy_xattrs_unix(from, to)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (from, to);
+            Ok(())
+        }
+    }
+
+    fn copy_acl(&self, from: &Path, to: &File) -> io::Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            copy_acl_macos(from, to)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (from, to);
+            Ok(())
+        }
+    }
+}
+
+#[cfg(unix)]
+fn copy_xattrs_unix(from: &Path, to: &Path) -> io::Result<()> {
+    use rustix::fs::{setxattr, XattrFlags};
+
+    let names = read_xattr_names(from)?;
+    for name in names.split(|b| *b == 0).filter(|name| !name.is_empty()) {
+        let value = read_xattr_value(from, name)?;
+        // No namespace is skipped. security.* and system.posix_acl_* are
+        // metadata, not decoration: if the kernel or filesystem refuses a
+        // privileged attribute, propagate the error. Silently dropping it would
+        // publish a file without its security policy/ACL.
+        setxattr(to, name, &value, XattrFlags::empty()).map_err(io::Error::from)?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn read_xattr_names(path: &Path) -> io::Result<Vec<u8>> {
+    use rustix::buffer::spare_capacity;
+    use rustix::fs::listxattr;
+    use rustix::io::Errno;
+
+    const MAX_XATTR_BUFFER: usize = 16 * 1024 * 1024;
+    let mut capacity = 4096usize;
+    loop {
+        let mut buf: Vec<u8> = Vec::with_capacity(capacity);
+        match listxattr(path, spare_capacity(&mut buf)) {
+            Ok(_) => return Ok(buf),
+            Err(Errno::RANGE) if capacity < MAX_XATTR_BUFFER => {
+                capacity = (capacity * 2).min(MAX_XATTR_BUFFER);
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn read_xattr_value(path: &Path, name: &[u8]) -> io::Result<Vec<u8>> {
+    use rustix::buffer::spare_capacity;
+    use rustix::fs::getxattr;
+    use rustix::io::Errno;
+
+    const MAX_XATTR_BUFFER: usize = 16 * 1024 * 1024;
+    let mut capacity = 4096usize;
+    loop {
+        let mut buf: Vec<u8> = Vec::with_capacity(capacity);
+        match getxattr(path, name, spare_capacity(&mut buf)) {
+            Ok(_) => return Ok(buf),
+            Err(Errno::RANGE) if capacity < MAX_XATTR_BUFFER => {
+                capacity = (capacity * 2).min(MAX_XATTR_BUFFER);
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn copy_acl_macos(from: &Path, to: &File) -> io::Result<()> {
+    use rustix::fs::{copyfile_state_alloc, copyfile_state_free, fcopyfile, CopyfileFlags};
+
+    let source = File::open(from)?;
+    let state = copyfile_state_alloc().map_err(io::Error::from)?;
+    // SAFETY: `state` was allocated immediately above and is freed exactly once
+    // below, including on the error path; both descriptors remain open for the
+    // duration of the call. COPYFILE_ACL copies only the ACL, not data.
+    let copied = unsafe { fcopyfile(&source, to, state, CopyfileFlags::ACL) };
+    // SAFETY: same state allocation, not used after this call.
+    let freed = unsafe { copyfile_state_free(state) };
+    copied.map_err(io::Error::from)?;
+    freed.map_err(io::Error::from)
 }
 
 fn save_with_ops(
@@ -755,13 +899,29 @@ fn save_with_precondition_and_ops(
         ops.write_all(&mut file, &bytes)?;
         ops.flush(&mut file)?;
 
-        // Set the target's exact mode before the durability sync. The initial
-        // open mode is at most the target's mode (umask can only tighten it),
-        // so no earlier window is broader than the target itself.
-        #[cfg(unix)]
+        // Existing-target metadata. Ownership first because chown can clear
+        // setuid/setgid and security state; xattrs/ACL next; final mode after.
         if let Some(meta) = &metadata {
-            use std::os::unix::fs::PermissionsExt;
-            ops.set_mode(&tmp_path, meta.permissions().mode() & 0o7777)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                // Ownership is required metadata. A writable shared-group file
+                // owned by another account must fail here rather than publish
+                // with the wrong owner; the caller cleans the temp and leaves
+                // the original untouched.
+                ops.chown_temp(&file, meta.uid(), meta.gid())?;
+            }
+            ops.copy_xattrs(&target, &tmp_path)?;
+            ops.copy_acl(&target, &file)?;
+
+            // Set the target's exact mode after metadata that may clear bits,
+            // and before the durability sync. The initial open mode is at most
+            // the target's mode (umask can only tighten it).
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                ops.set_mode(&tmp_path, meta.permissions().mode() & 0o7777)?;
+            }
         }
 
         ops.sync_file(&file)?;
@@ -1428,6 +1588,49 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn assert_metadata_stage_fails(stage: SaveFailureStage) {
+        let (dir, path) = stage_fixture();
+        let expected = snapshot_of(&path).expect("snapshot");
+        let err = save_with_failure_precondition(
+            &path,
+            "new\n",
+            Eol::Lf,
+            Encoding::Utf8,
+            false,
+            stage,
+            SavePrecondition::Snapshot(expected),
+        )
+        .expect_err("the metadata stage must fail the save");
+        assert!(err.user_message().contains("injected"), "{err}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "old\n");
+        let temps: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.contains("vibe-tmp"))
+            .collect();
+        assert!(temps.is_empty(), "temp cleaned: {temps:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_chown_failure_propagates_and_cleans_up() {
+        assert_metadata_stage_fails(SaveFailureStage::Chown);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_xattr_failure_propagates_and_cleans_up() {
+        assert_metadata_stage_fails(SaveFailureStage::Xattr);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_acl_failure_propagates_and_cleans_up() {
+        assert_metadata_stage_fails(SaveFailureStage::Acl);
+    }
+
+    #[cfg(unix)]
     #[test]
     fn save_rename_failure_propagates_and_cleans_up() {
         assert_fails_before_rename(FailingStage::Rename);
@@ -1786,6 +1989,38 @@ mod tests {
         assert!(err.user_message().contains("hard links"), "{err}");
         assert_eq!(fs::read_to_string(&path).unwrap(), "old\n");
         assert_eq!(ops.removed.get(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_rename_replaces_an_existing_target() {
+        // Windows CI gate is Phase 7; this is source-level/CI-ready coverage of
+        // std::fs::rename's documented replace-existing behavior.
+        let dir = tmp();
+        let path = dir.path().join("existing.txt");
+        fs::write(&path, b"old").unwrap();
+        save(&path, "new", Eol::Lf, Encoding::Utf8, false).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_new_publication_or_safe_unsupported_error() {
+        // hard_link publication is expected on NTFS. If the volume does not
+        // support it, the save must fail safely without creating a destination.
+        let dir = tmp();
+        let path = dir.path().join("new.txt");
+        match save_new(&path, "new", Eol::Lf, Encoding::Utf8, false) {
+            Ok(_) => assert_eq!(fs::read_to_string(&path).unwrap(), "new"),
+            Err(e) => {
+                assert!(!path.exists(), "unsupported publication left no file");
+                let message = e.user_message();
+                assert!(
+                    message.contains("cannot publish") || message.contains("cannot save"),
+                    "{message}"
+                );
+            }
+        }
     }
 
     #[cfg(unix)]

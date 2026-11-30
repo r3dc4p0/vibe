@@ -23,8 +23,12 @@ Thanks for taking the time to contribute. This document is short on purpose.
    wrong, `#[allow(...)]` it at the narrowest possible scope with a comment
    explaining why.
 
-4. **No `unsafe` without a written justification.** The crate currently contains
-   none; keep it that way unless there is no alternative.
+4. **No `unsafe` without a written justification.** Keep unsafe narrowly scoped
+   and platform-specific, with a `SAFETY` comment and no global mutable state.
+   The crate has the existing async-signal-safe terminal handler and one 1.4c
+   addition: macOS ACL copying through `rustix::fs::fcopyfile` with a manually
+   paired `copyfile_state_alloc`/`copyfile_state_free` and `SAFETY` comments.
+   Any further unsafe needs the same level of justification and tests.
 
 ## Workflow
 

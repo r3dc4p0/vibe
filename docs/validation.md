@@ -5,7 +5,7 @@ task ID below; a task either has a regression test, a passing lock test, or an
 explicit future verification method. Statuses describe **current evidence**, not
 intent.
 
-Last updated: 2026-11-30 (Phase 1 packet 1.4b).
+Last updated: 2026-11-30 (Phase 1 packet 1.4c).
 
 ## Baseline (recorded before any test was added)
 
@@ -44,6 +44,7 @@ the focused tests below were run.
 | Phase 1 packet 1.3 focused gates | library 333/333 (6 Replace All regressions), `features` 24/24, `multi_cursor` 19/19, `search_large` 7/7, `workflow` 25/25 |
 | Phase 1 packet 1.4a focused gates | `p0_atomic_save` 10/10, filesystem unit tests 22/22, `p0_save_as` 18/18; full suite 817 passed |
 | Phase 1 packet 1.4b focused gates | `p0_atomic_save` 10/10, filesystem unit tests 34/34, `p0_save_as` 20/20, `p0_save_flows` 25/25, `workflow` 25/25, `watch` 8/8, `recovery` 10/10; full `cargo test --all-features` **831 passed, 1 ignored, 0 failed** |
+| Phase 1 packet 1.4c focused gates | `p0_atomic_save` 13/13, filesystem unit tests 37/37, `p0_save_as` 20/20, full `cargo test --all-features` **837 passed, 1 ignored, 0 failed** |
 
 ## Phase checklist
 
@@ -56,7 +57,7 @@ the focused tests below were run.
 | 1.3 | Replace All capped-rescan behaviour | Phase 1 subagent | Complete | `P0-REPLACE-01/02/03`; 6 focused lib regressions green | self-reviewed; pending GLM review |
 | 1.4a | Atomic-save primitive hardening | Phase 1 subagent | Complete | `P0-ATOMIC-01..04/08..10`; 10 integration + 22 filesystem unit tests, full suite green | self-reviewed; pending GLM review |
 | 1.4b | Save As no-clobber publication + confirmed identity | Phase 1 subagent | Complete | `P0-ATOMIC-11..15`; 34 filesystem + 20 Save As tests, full suite green | self-reviewed; pending GLM review |
-| 1.4c | Windows replace semantics, ownership/ACL/xattr policy | TBD | Not started | Explicit follow-up tasks below | pending |
+| 1.4c | Ownership/ACL/xattr policy + Windows semantic checks | Phase 1 subagent | Complete | `P0-ATOMIC-16/17/18`; 13 atomic + 37 filesystem tests; Windows runtime remains Phase 7 | self-reviewed; pending GLM review |
 | 2+ | Domain audits | TBD | Not started | matrix rows marked Pending audit | pending |
 
 ## P0 findings
@@ -110,6 +111,30 @@ test reaches yet.
 | `P0-ATOMIC-13` | Concurrent linking between initial and final replacement | **Fixed / Mitigated** | Hard-link count is checked before temp creation and again immediately before rename. Forced final `nlink=2` refuses safely. The final check→rename window remains non-atomic and is documented, not claimed eliminated. |
 | `P0-ATOMIC-14` | Workflow save-failure tests still depend on root/permissions | **Fixed / Locked** | Both `tests/workflow.rs` failures now use the one-shot app injection at `Write`; no `0500` permission setup remains in the changed save tests. |
 | `P0-ATOMIC-15` | A published new destination is reported without explaining incomplete finalization/temp cleanup | **Fixed / Locked** | Dedicated tests fail first and second temp removal and dir-sync after publication. Errors say the destination **WAS published**, that finalization did not complete, whether the retry removed the temp, and (when stale) the exact temp path plus "remove it before retrying"; the destination has the new bytes and the buffer is not marked clean. |
+| `P0-ATOMIC-16` | Atomic replacement drops owner/group/ACL/xattrs | **Fixed / Tested on macOS; Linux runtime unverified** | Existing targets preserve same-owner/group (fchown), all listed xattrs (safe rustix list/get/set, including a >4 KiB value), and macOS ACLs (narrow fcopyfile ACL wrapper). Ordering is chown → xattrs → ACL → final chmod → file sync → publication. Metadata read/copy/chown failures fail the save, clean the temp and keep the original. |
+| `P0-ATOMIC-17` | New direct dependency or unsafe wrapper is unnecessary/unjustified | **Accepted / narrow** | `rustix 1.1.5` was already transitive; it becomes a direct dependency with only `fs`+`std`, adding no packages or version change. Exactly one new 1.4c unsafe block exists: macOS `fcopyfile(COPYFILE_ACL)` with manually paired `copyfile_state_alloc`/`copyfile_state_free` and SAFETY comments. The doc-hidden `SaveFailureStage` is `#[non_exhaustive]`. |
+| `P0-ATOMIC-18` | Windows replacement semantics unstated/unvalidated | **Documented; runtime unverified (Phase 7)** | `tests` contain `cfg(windows)` source-level checks for replace-existing and hard-link new publication/safe-unsupported error. Docs cite current stable `std::fs::rename` replace behavior. No Windows runtime is claimed on this macOS host. |
+
+### Metadata policy matrix
+
+| Metadata | Behavior | Evidence |
+|---|---|---|
+| Unix mode | Preserved; new file 0600 | macOS tests; existing mode/initial-mode locks |
+| Owner/group (same user/group) | Preserved with safe `fchown` before ACL/xattrs and final chmod | macOS test asserts uid/gid before/after |
+| Owner/group (different owner or not permitted) | **Preserve-or-refuse**: fchown EPERM/EACCES fails the save, cleans the temp and leaves the original intact. A writable shared-group file owned by another account is intentionally not saved. | Not runtime-tested without root; code path is unconditional and commented |
+| User xattrs | Listed/read/set with safe rustix APIs; unreadable/uncopyable xattrs fail the save | macOS round trip including 5000-byte value; injected read/copy failure cleanup |
+| macOS ACL | Copied with `fcopyfile(COPYFILE_ACL)` after chown; failure cleans temp | Real `chmod +a` round-trip test; independently rerun by director and passed |
+| Linux POSIX ACL/privileged xattrs | `security.*`, `system.posix_acl_access`, and every other listed xattr are copied when permitted. EPERM/EACCES or any read/write failure is **refused**, not skipped; test source is `cfg(target_os="linux")` | Source + CI-ready; **not executed on this macOS host** |
+| No-new-user-xattr / preexisting user xattr | Preexisting `user.*` survives; saving adds no new `user.*` | macOS test independent of provenance/version stamping; Linux zero-xattr test is `cfg(target_os="linux")` and not run here |
+| Windows metadata | **No guarantee**; replacement behavior is source/CI-ready only | Compile/runtime remains Phase 7 |
+| Root-owned/foreign-owner target | Expected fchown refusal with cleanup | Not runtime-tested without root; no permission-based test added |
+| New file in a directory with a default ACL | Mode is 0600; inherited ACL behavior is platform-dependent and not overridden | Untested; new-file mode lock only |
+| Temp-inherited xattrs not present on target | Target xattrs are copied; extra inherited temp xattrs are not explicitly stripped | Untested/known platform nuance; no silent claim of exact xattr equality |
+
+The preserve-or-refuse policy is intentional: losing an ACL, security label or
+foreign owner is worse than refusing a save. A writable shared-group file whose
+ownership cannot be preserved therefore fails with the original intact. This is
+an availability tradeoff, explicitly not silent metadata loss.
 
 ### Evidence classification (atomic save)
 
@@ -132,10 +157,11 @@ Failure-stage semantics:
 | symlink cycle / unresolved parent | Error before temp creation; links unchanged |
 
 Unix-only tests (`save_preserves_existing_permissions`, hard links, symlinks,
-mode observer, stage injection) are compiled under `#[cfg(unix)]` and were run
-on **macOS 27.2.1 arm64 only**. They have not been executed on Linux, other
-filesystems, or Windows. Windows replace semantics and ownership/ACL/xattr
-preservation are explicitly packet 1.4c, not claimed here.
+mode observer, stage injection, macOS xattr/ACL) were run on **macOS 27.2.1
+arm64 only**. Linux xattr/ACL tests are `cfg(target_os="linux")` and were not
+executed here. Windows source-level tests were not executed; runtime validation
+is Phase 7. See the metadata policy matrix for exact tested/refused/unverified
+cases.
 
 ### Focused command evidence
 
@@ -243,6 +269,27 @@ cargo test --all-features
   831 passed; 1 ignored; 0 failed
 ```
 
+```
+# Phase 1 packet 1.4c (after implementation)
+cargo test --test p0_atomic_save --test p0_save_as -- --test-threads=1
+  13 passed; 0 failed   (p0_atomic_save)
+  20 passed; 0 failed   (p0_save_as)
+
+cargo test --lib filesystem::tests -- --test-threads=1
+  37 passed; 0 failed
+
+cargo test --lib -- --test-threads=1
+  357 passed; 0 failed; 0 ignored
+
+cargo test --test workflow --test watch --test recovery -- --test-threads=1
+  25 passed; 0 failed   (workflow)
+   8 passed; 0 failed   (watch)
+  10 passed; 0 failed   (recovery)
+
+cargo test --all-features
+  837 passed; 1 ignored; 0 failed
+```
+
 ```text
 # Phase 0 historical results (before packet 1.1)
 # Test names below are the historical ones; hard-link/dangling-symlink tests
@@ -290,7 +337,7 @@ their guarantees. Each row names the intended first verification method.
 | Autopairs | — | `tests/autopair.rs` not audited | Pending audit |
 | Multicursor | — | `tests/multi_cursor.rs` not audited | Pending audit |
 | Search | `P0-REPLACE-01/02/03` | capped/complete boundary, persistent refusal, captures, multiline, multicursor, undo and refreshed search green; existing large-search suite green | P0 populated; 1.3 complete |
-| Files / tabs | `P0-SAVEAS-01..10`, `P0-SAVEALL-01..03`, `P0-QUITALL-01..09`, `P0-ATOMIC-01..15` | Save As/all/quit flows green; atomic primitive, hard-link refusal, symlink preservation, mode/stage failures green | P0 populated; 1.1-1.4b complete |
+| Files / tabs | `P0-SAVEAS-01..10`, `P0-SAVEALL-01..03`, `P0-QUITALL-01..09`, `P0-ATOMIC-01..18` | Save As/all/quit flows green; atomic primitive, hard-link refusal, symlink preservation, mode/stage failures green | P0 populated; 1.1-1.4c complete |
 | Encodings / EOL | `P0-ATOMIC-05/06/07` | UTF-16 LE BOM + CRLF, mixed CR+LF, permission preservation lock tests; existing unit tests | P0 populated |
 | Recovery | — | `tests/recovery.rs` not audited | Pending audit |
 | Splits / panes | — | `tests/split.rs` not audited | Pending audit |
@@ -307,8 +354,8 @@ their guarantees. Each row names the intended first verification method.
 ## Unresolved issues and decisions needed
 
 1. **Intentionally red tests.** Phase 0 ended with seven failing tests; packets
-   1.1, 1.2a, 1.3 and 1.4a fixed all seven. `cargo test --all-features` is now
-   **831 passed, 1 ignored, 0 failed**.
+   1.1, 1.2a, 1.3, 1.4a, 1.4b and 1.4c fixed all seven. `cargo test
+   --all-features` is now **837 passed, 1 ignored, 0 failed**.
 2. **Replace All seam.** `replace_all_with` uses a private
    `replace_all_with_full_limit` seam so tests can inject a small budget; the
    confirming scan probes `full_limit + 1`, so exactly-at-cap proceeds and
@@ -327,7 +374,8 @@ their guarantees. Each row names the intended first verification method.
    hard-link/dir-sync errors through a per-call `SaveOps` implementation.
    Pre-rename failures clean the temp and preserve the original; post-rename
    dir-sync failure reports an error with new bytes visible and durability
-   uncertain. Ownership/ACL/xattr preservation is packet 1.4c.
+   uncertain. 1.4c adds existing-target ownership/group, xattr and macOS ACL
+   preservation; see the metadata policy matrix.
 6. **External deletion — Phase 1.5.** `changed_on_disk` still returns false when
    the file is missing (`metadata_of` → `None`), so a normal save can recreate a
    deleted file without warning. Explicitly deferred to Phase 1.5; not changed
@@ -365,11 +413,12 @@ their guarantees. Each row names the intended first verification method.
 12. **Ordinary Quit with `confirm_unsaved=false`.** A normal `Ctrl+Q` may still
     discard without the prompt, as documented. Quit All does not: it always
     saves and never exits dirty.
-13. **Packet 1.4c tasks (explicitly not claimed here).** Windows replace
-    semantics and any platform-specific directory-sync guarantees; ownership/
-    group/ACL/xattr preservation and metadata policy. Current 1.4b guarantees
-    are Unix/macOS-tested; non-Unix confirmed identity is the documented
-    mtime+length fallback.
+13. **Packet 1.4c — complete with explicit platform limits.** macOS metadata
+    behavior is tested; Linux xattr/ACL tests are source/CI-ready but not run on
+    this macOS host; Windows replacement and metadata behavior are documented and
+    source-level tested only, with runtime validation deferred to Phase 7.
+    Cross-owner/root-owned fchown refusal is code-path-only. Platform-specific
+    directory-sync guarantees remain platform-dependent.
 
 ## Recommended Phase 1 packets
 
@@ -397,8 +446,10 @@ Bounded, independently reviewable, each starting from the red tests:
    publication for new destinations; `DestinationSnapshot` (mtime+len plus Unix
    dev/ino/ctime) captured and rechecked at app accept and immediately before
    rename; final hard-link count recheck. Targets `P0-ATOMIC-11/12/13/14`.
-4c. **Atomic-save follow-ups (1.4c).** Windows replace semantics,
-   ownership/ACL/xattr policy and any platform-specific directory-sync design.
+4c. **Metadata + Windows semantics — 1.4c done.** Safe rustix xattr/fchown,
+   macOS ACL via a narrow fcopyfile wrapper, failure cleanup, metadata matrix,
+   and Windows source-level/CI-ready replacement tests. Runtime Windows metadata
+   and Linux ACL execution remain Phase 7/platform gates.
 5. **Matrix expansion.** Audit one domain at a time against the domain matrix,
    replacing "Pending audit" with task IDs and evidence.
 
@@ -511,4 +562,20 @@ Phase 1 packet 1.4b (no-clobber publication + identity):
   conflict and root-free failure injection; two remaining `0500` fixtures
   replaced.
 
-No dependency was changed; no commit, tag, push or publish was performed.
+Phase 1 packet 1.4c (metadata + Windows semantics):
+
+- `Cargo.toml` / `Cargo.lock` — direct `rustix 1.1` dependency with only
+  `fs`+`std`; already transitive at 1.1.5, so no package/version upgrade.
+- `src/filesystem.rs` — existing-target metadata ordering: chown → xattr copy →
+  macOS ACL via narrow `fcopyfile` wrapper → final chmod → file sync →
+  publication; safe rustix xattr list/get/set with ERANGE growth; injected
+  Chown/Xattr/Acl failures.
+- `tests/p0_atomic_save.rs` — macOS user-xattr (5000-byte) and `chmod +a` ACL
+  round trips, same-owner/group assertions, macOS user-xattr stability,
+  Linux-only no-xattr test source, `cfg(windows)` replacement/publication
+  source tests.
+- `docs/architecture.md` / `CONTRIBUTING.md` — metadata ordering, hard-link
+  publication, Windows rename note, and the one narrow unsafe-ACL exception.
+- `docs/validation.md` — metadata policy matrix and exact platform limits.
+
+No commit, tag, push or publish was performed.
