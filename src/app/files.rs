@@ -414,7 +414,7 @@ impl App {
             self.save_as_prompt();
             return;
         }
-        self.write_buffer(idx, false);
+        self.write_buffer(idx);
     }
 
     pub fn save_all(&mut self) {
@@ -445,7 +445,7 @@ impl App {
                 self.save_as_prompt_for_batch(id, BatchKind::SaveAll);
                 return;
             }
-            if self.write_buffer(idx, false) {
+            if self.write_buffer(idx) {
                 saved += 1;
                 continue;
             }
@@ -479,7 +479,7 @@ impl App {
     ///
     /// Returns `true` only when the bytes are on disk and the buffer was marked
     /// clean.
-    pub(crate) fn write_buffer(&mut self, idx: usize, force: bool) -> bool {
+    pub(crate) fn write_buffer(&mut self, idx: usize) -> bool {
         if idx >= self.buffers.len() {
             return false;
         }
@@ -487,32 +487,64 @@ impl App {
             return false;
         };
 
-        // Refuse to overwrite another process's changes without confirmation.
-        if !force && self.config.files.warn_external_change {
-            let (mtime, len) = (self.buffers[idx].disk_mtime(), self.buffers[idx].disk_len());
-            if filesystem::changed_on_disk(&path, mtime, len) {
-                self.buffers[idx].set_externally_modified(true);
-                let name = path.display().to_string();
-                self.ui.overlay = Overlay::Confirm(Confirm {
-                    title: "Changed on disk".to_string(),
-                    prompt: format!("{name} changed on disk since it was opened."),
-                    items: vec![
-                        "Overwrite".to_string(),
-                        "Reload from disk".to_string(),
-                        "Cancel".to_string(),
-                    ],
-                    selected: 2,
-                    action: ConfirmAction::OverwriteExternal {
-                        id: self.buffers[idx].id(),
-                    },
-                });
+        let (mtime, len) = (self.buffers[idx].disk_mtime(), self.buffers[idx].disk_len());
+        // Use one destination identity for the conflict decision, any dialog,
+        // and the final save precondition. A second metadata read here could
+        // bless an external write that arrived after the conflict check.
+        let expected = match filesystem::capture_destination(&path) {
+            Ok(snapshot) => snapshot,
+            Err(e) => {
+                // An identity-inspection failure is not permission to overwrite.
+                self.error(crate::Error::save(&path, e).user_message());
                 return false;
             }
+        };
+
+        // Refuse to overwrite another process's changes without confirmation.
+        if self.config.files.warn_external_change
+            && filesystem::changed_from_captured(expected, mtime, len)
+        {
+            self.buffers[idx].set_externally_modified(true);
+            let name = path.display().to_string();
+            let prompt = if expected.is_some() {
+                format!("{name} changed on disk since it was opened.")
+            } else {
+                format!("{name} was deleted on disk; your edits are kept.")
+            };
+            self.ui.overlay = Overlay::Confirm(Confirm {
+                title: if expected.is_some() {
+                    "Changed on disk".to_string()
+                } else {
+                    "Deleted on disk".to_string()
+                },
+                prompt,
+                items: vec![
+                    "Overwrite".to_string(),
+                    "Reload from disk".to_string(),
+                    "Compare".to_string(),
+                    "Cancel".to_string(),
+                ],
+                selected: 3,
+                action: ConfirmAction::OverwriteExternal {
+                    id: self.buffers[idx].id(),
+                    expected,
+                },
+            });
+            return false;
         }
+
+        // A path that had no baseline must still be absent at publication,
+        // even when proactive warnings are disabled. An existing baseline may
+        // replace only the exact destination captured above; if it disappeared,
+        // no-clobber publication handles a competing create safely.
+        let precondition = match (mtime, len, expected) {
+            (None, None, _) | (_, _, None) => filesystem::SavePrecondition::Absent,
+            (_, _, Some(snapshot)) => filesystem::SavePrecondition::Snapshot(snapshot),
+        };
 
         // Apply save-time normalisations to the buffer, not just to the bytes,
         // so memory and disk stay identical and the change can be undone.
-        self.write_buffer_at(idx, &path, filesystem::SavePrecondition::Replace)
+        self.write_buffer_at(idx, &path, precondition)
     }
 
     /// Normalise and write `path` for buffer `idx`.
@@ -621,7 +653,7 @@ impl App {
         if let Some(current) = self.buffers[idx].path() {
             if same_file_for_save(current, &path) {
                 self.abandon_pending_after_failure();
-                return self.write_buffer(idx, false);
+                return self.write_buffer(idx);
             }
         }
 
@@ -824,7 +856,7 @@ impl App {
                 self.save_as_prompt_for_batch(id, BatchKind::QuitAll);
                 return;
             }
-            if !self.write_buffer(idx, false) {
+            if !self.write_buffer(idx) {
                 if matches!(self.ui.overlay, Overlay::Confirm(_)) {
                     // The conflict dialog keeps the pending Quit All alive; its
                     // accept/reload/cancel handler resumes or clears it.
@@ -1266,7 +1298,7 @@ pub(crate) fn handle_confirm(app: &mut App, action: ConfirmAction, choice: usize
                 // the close intent by document id; accept closes, while
                 // cancel/reload/failure must leave the tab open.
                 app.pending_close_after_save = Some(id);
-                if app.write_buffer(idx, false) {
+                if app.write_buffer(idx) {
                     app.finish_pending_close();
                 } else if !matches!(app.ui.overlay, Overlay::Confirm(_)) {
                     app.pending_close_after_save = None;
@@ -1324,20 +1356,28 @@ pub(crate) fn handle_confirm(app: &mut App, action: ConfirmAction, choice: usize
             }
         }
         (ConfirmAction::Reload, _) => app.ui.overlay = Overlay::None,
-        (ConfirmAction::OverwriteExternal { id }, 0) => {
+        (ConfirmAction::OverwriteExternal { id, expected }, 0) => {
             app.ui.overlay = Overlay::None;
-            if let Some(idx) = app.buffers.iter().position(|doc| doc.id() == id) {
-                if app.write_buffer(idx, true) {
-                    app.finish_pending_close();
-                    app.resume_quit_all();
-                } else {
-                    app.abandon_pending_after_failure();
-                }
-            } else {
+            let Some(idx) = app.buffers.iter().position(|doc| doc.id() == id) else {
                 app.cancel_batch();
+                return;
+            };
+            let Some(path) = app.buffers[idx].path().map(Path::to_path_buf) else {
+                app.abandon_pending_after_failure();
+                return;
+            };
+            let precondition = match expected {
+                Some(snapshot) => filesystem::SavePrecondition::Snapshot(snapshot),
+                None => filesystem::SavePrecondition::Absent,
+            };
+            if app.write_buffer_at(idx, &path, precondition) {
+                app.finish_pending_close();
+                app.resume_quit_all();
+            } else {
+                app.abandon_pending_after_failure();
             }
         }
-        (ConfirmAction::OverwriteExternal { id }, 1) => {
+        (ConfirmAction::OverwriteExternal { id, .. }, 1) => {
             app.ui.overlay = Overlay::None;
             // Explicit reload abandons a pending close: the tab stays open with
             // the disk text.
@@ -1354,6 +1394,10 @@ pub(crate) fn handle_confirm(app: &mut App, action: ConfirmAction, choice: usize
             } else {
                 app.cancel_batch();
             }
+        }
+        (ConfirmAction::OverwriteExternal { id, .. }, 2) => {
+            app.ui.overlay = Overlay::None;
+            app.compare_external_change(id);
         }
         (ConfirmAction::OverwriteExternal { .. }, _) => {
             app.ui.overlay = Overlay::None;

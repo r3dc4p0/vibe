@@ -166,9 +166,86 @@ impl App {
     }
 
     pub fn close_diff(&mut self) {
+        let ephemeral = self.diff_ephemeral.is_some();
         if self.diff.take().is_some() {
-            self.info("Diff closed");
+            self.remove_ephemeral_diff_buffer();
+            if ephemeral {
+                self.warn("Comparison closed; the unsaved buffer is unchanged — retry save/quit");
+            } else {
+                self.info("Diff closed");
+            }
         }
+    }
+
+    /// Remove the temporary disk snapshot created for an external-change
+    /// comparison. Never touches a user document.
+    pub(crate) fn remove_ephemeral_diff_buffer(&mut self) {
+        let Some(id) = self.diff_ephemeral.take() else {
+            return;
+        };
+        if let Some(idx) = self.buffers.iter().position(|doc| doc.id() == id) {
+            self.remove_buffer(idx);
+        }
+    }
+
+    /// Compare a dirty buffer with a point-in-time snapshot of its disk file.
+    ///
+    /// The comparison is read-only: neither the buffer nor the file is
+    /// reloaded. A missing file is represented by an explicitly labelled empty
+    /// document. Any pending Save All/Quit All close intent is paused; the user
+    /// must retry explicitly after closing the comparison.
+    pub(crate) fn compare_external_change(&mut self, id: usize) {
+        let Some(idx) = self.buffers.iter().position(|doc| doc.id() == id) else {
+            return;
+        };
+        let Some(path) = self.buffers[idx].path().map(Path::to_path_buf) else {
+            return;
+        };
+        let name = self.buffers[idx].display_name();
+        self.pending_batch = None;
+        self.pending_close_after_save = None;
+        self.quit_pending = false;
+        self.close_diff();
+
+        let (snapshot, label, exists) = match crate::filesystem::load(&path) {
+            Ok(loaded) => {
+                let mut doc = Document::from_text(&loaded.text, Some(path.clone()));
+                doc.set_eol(loaded.eol);
+                doc.set_encoding(loaded.encoding, loaded.bom);
+                doc.set_disk_meta(loaded.mtime, Some(loaded.len));
+                doc.mark_saved();
+                (doc, format!("Disk: {name}"), true)
+            }
+            Err(crate::Error::Open { ref source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                let mut doc = Document::from_text("", None);
+                doc.mark_saved();
+                (doc, format!("Missing on disk: {name}"), false)
+            }
+            Err(e) => {
+                self.error(format!("Cannot compare {name}: {}", e.user_message()));
+                return;
+            }
+        };
+
+        let snapshot_id = snapshot.id();
+        self.buffers.push(snapshot);
+        let right = self.buffers.len() - 1;
+        if !self.start_diff(idx, right) {
+            self.remove_buffer(right);
+            return;
+        }
+        self.diff_ephemeral = Some(snapshot_id);
+        if let Some(view) = self.diff.as_mut() {
+            view.left_label = format!("Unsaved: {name}");
+            view.right_label = label;
+        }
+        self.warn(if exists {
+            "Read-only disk comparison; the unsaved buffer is unchanged — retry save after closing it"
+        } else {
+            "Disk file is missing; the unsaved buffer is unchanged — retry save after closing it"
+        });
     }
 
     // ------------------------------------------------------------ scrolling

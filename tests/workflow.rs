@@ -367,7 +367,8 @@ fn external_modification_is_detected_before_overwriting() {
         "nothing was written before the user chose"
     );
 
-    // Left, Left from "Cancel" lands on "Overwrite", then Enter.
+    // Left three times from "Cancel" lands on "Overwrite", then Enter.
+    plain(&mut app, KeyCode::Left);
     plain(&mut app, KeyCode::Left);
     plain(&mut app, KeyCode::Left);
     plain(&mut app, KeyCode::Enter);

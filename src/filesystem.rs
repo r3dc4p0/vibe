@@ -408,6 +408,7 @@ pub enum SaveFailureStage {
     Chown,
     Xattr,
     Acl,
+    Snapshot,
 }
 
 #[doc(hidden)]
@@ -604,6 +605,17 @@ impl SaveOps for FailingSaveOps {
             ));
         }
         RealSaveOps.hard_link(from, to)
+    }
+
+    fn snapshot(&self, path: &Path) -> io::Result<Option<DestinationSnapshot>> {
+        let snapshot = RealSaveOps.snapshot(path)?;
+        if self.0 == SaveFailureStage::Snapshot {
+            return Ok(snapshot.map(|mut snapshot| {
+                snapshot.len = snapshot.len.saturating_add(1);
+                snapshot
+            }));
+        }
+        Ok(snapshot)
     }
 
     fn chown_temp(&self, file: &File, uid: u32, gid: u32) -> io::Result<()> {
@@ -1206,16 +1218,42 @@ pub fn metadata_of(path: &Path) -> Option<(SystemTime, u64)> {
 /// True when the file changed on disk since `mtime`/`len` were recorded.
 ///
 /// Comparison is timestamp based, which is what every editor does; the length is
-/// used as a tie breaker for filesystems with coarse timestamps.
+/// used as a tie breaker for filesystems with coarse timestamps. Missing-baseline
+/// and missing-current states are distinct: disappearance and appearance are
+/// both changes.
 pub fn changed_on_disk(path: &Path, mtime: Option<SystemTime>, len: Option<u64>) -> bool {
-    let Some((current_mtime, current_len)) = metadata_of(path) else {
-        return false;
-    };
-    match (mtime, len) {
-        (Some(prev), Some(prev_len)) => current_mtime != prev || current_len != prev_len,
-        (Some(prev), None) => current_mtime != prev,
-        _ => false,
+    changed_from_captured(snapshot_of(path), mtime, len)
+}
+
+/// Compare an already-captured destination with a document's disk baseline.
+///
+/// Saving uses this rather than reading the path twice: the identity used for
+/// the conflict decision is the same one passed to the save precondition.
+pub(crate) fn changed_from_captured(
+    current: Option<DestinationSnapshot>,
+    mtime: Option<SystemTime>,
+    len: Option<u64>,
+) -> bool {
+    match current {
+        // No baseline and still absent: a new file waiting to be created.
+        None => mtime.is_some() || len.is_some(),
+        // No baseline but a file has appeared at the path.
+        Some(_) if mtime.is_none() && len.is_none() => true,
+        Some(snapshot) => match (mtime, len) {
+            (Some(prev), Some(prev_len)) => {
+                snapshot.mtime != Some(prev) || snapshot.len != prev_len
+            }
+            (Some(prev), None) => snapshot.mtime != Some(prev),
+            (None, Some(prev_len)) => snapshot.len != prev_len,
+            (None, None) => true,
+        },
     }
+}
+
+/// Capture a destination once for both conflict detection and save
+/// precondition construction.
+pub(crate) fn capture_destination(path: &Path) -> io::Result<Option<DestinationSnapshot>> {
+    snapshot_result(path)
 }
 
 #[cfg(test)]
@@ -2032,6 +2070,66 @@ mod tests {
         let expected = snapshot_of(&path).expect("snapshot");
         save_confirmed(&path, "new\n", Eol::Lf, Encoding::Utf8, false, expected).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "new\n");
+    }
+
+    fn snapshot_with(mtime: SystemTime, len: u64) -> DestinationSnapshot {
+        DestinationSnapshot {
+            mtime: Some(mtime),
+            len,
+            #[cfg(unix)]
+            dev: 1,
+            #[cfg(unix)]
+            ino: 2,
+            #[cfg(unix)]
+            ctime: 3,
+            #[cfg(unix)]
+            ctime_nsec: 4,
+        }
+    }
+
+    #[test]
+    fn captured_destination_presence_matrix() {
+        let t = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10);
+        assert!(!changed_from_captured(None, None, None));
+        assert!(changed_from_captured(Some(snapshot_with(t, 5)), None, None,));
+        assert!(changed_from_captured(None, Some(t), Some(5)));
+        assert!(!changed_from_captured(
+            Some(snapshot_with(t, 5)),
+            Some(t),
+            Some(5),
+        ));
+        assert!(changed_from_captured(
+            Some(snapshot_with(t, 6)),
+            Some(t),
+            Some(5),
+        ));
+        assert!(changed_from_captured(
+            Some(snapshot_with(t + std::time::Duration::from_secs(1), 5)),
+            Some(t),
+            Some(5),
+        ));
+    }
+
+    #[test]
+    fn deletion_and_appearance_count_as_changes() {
+        let dir = tmp();
+        let path = dir.path().join("f.txt");
+        fs::write(&path, b"one").unwrap();
+        let loaded = load(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert!(
+            changed_on_disk(&path, loaded.mtime, Some(loaded.len)),
+            "an existing baseline whose file disappeared is changed"
+        );
+        assert!(
+            !changed_on_disk(&path, None, None),
+            "missing to missing is unchanged"
+        );
+        fs::write(&path, b"new").unwrap();
+        assert!(
+            changed_on_disk(&path, None, None),
+            "a file appearing at a previously empty path is changed"
+        );
     }
 
     #[test]

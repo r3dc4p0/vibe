@@ -247,7 +247,7 @@ fn save_all_unnamed_cancel_keeps_every_text_and_later_buffer_dirty() {
 }
 
 #[test]
-fn save_all_stops_at_a_later_io_failure_and_keeps_the_rest_dirty() {
+fn save_all_stops_at_a_later_deletion_conflict_and_keeps_the_rest_dirty() {
     let scratch = Scratch::new();
     let first = scratch.file("first.txt", "first\n");
     let doomed_dir = scratch.path().join("doomed");
@@ -263,8 +263,8 @@ fn save_all_stops_at_a_later_io_failure_and_keeps_the_rest_dirty() {
     dirty(&mut app.buffers[1], "two ");
     dirty(&mut app.buffers[2], "three ");
 
-    // The parent disappears after the buffer was loaded; the atomic save can no
-    // longer create its sibling temp file. No permissions or root required.
+    // The file disappears after the buffer was loaded: this is now an external
+    // deletion conflict, not a silent recreate/IO failure.
     fs::remove_dir_all(&doomed_dir).expect("remove doomed dir");
 
     app.execute(Command::SaveAll);
@@ -276,17 +276,16 @@ fn save_all_stops_at_a_later_io_failure_and_keeps_the_rest_dirty() {
     );
     assert!(
         app.buffers[1].is_modified(),
-        "the failing buffer stays dirty"
+        "the blocked buffer stays dirty"
     );
     assert!(app.buffers[2].is_modified(), "later buffers stay dirty");
     assert_eq!(app.unsaved_count(), 2);
-    assert_eq!(app.last_level(), Some(Level::Error));
+    assert_eq!(app.last_level(), Some(Level::Warn));
+    let c = confirm(&mut app);
     assert!(
-        app.last_message()
-            .unwrap_or_default()
-            .contains("doomed.txt"),
-        "the error names the failing buffer: {:?}",
-        app.last_message()
+        c.prompt.contains("doomed.txt") && c.prompt.contains("deleted on disk"),
+        "the conflict names the deleted buffer: {}",
+        c.prompt
     );
 }
 
@@ -605,8 +604,9 @@ fn quit_all_conflict_reload_continues_and_exits() {
 
     app.request_quit(true);
     assert!(matches!(app.ui.overlay, Overlay::Confirm(_)));
-    // Default is Cancel; one step left is "Reload from disk".
-    plain(&mut app, KeyCode::Left);
+    // Default is Cancel; two steps left is "Reload from disk".
+    plain(&mut app, KeyCode::Left); // Compare
+    plain(&mut app, KeyCode::Left); // Reload from disk
     plain(&mut app, KeyCode::Enter);
 
     assert_eq!(
@@ -651,7 +651,7 @@ fn ordinary_save_as_after_cancelled_quit_all_does_not_quit() {
 }
 
 #[test]
-fn quit_all_later_io_failure_keeps_running_and_remaining_text() {
+fn quit_all_later_deletion_conflict_keeps_running_and_remaining_text() {
     let scratch = Scratch::new();
     let first = scratch.file("first.txt", "first\n");
     let doomed_dir = scratch.path().join("doomed");
@@ -670,7 +670,7 @@ fn quit_all_later_io_failure_keeps_running_and_remaining_text() {
 
     app.request_quit(true);
 
-    assert!(app.running, "a failed save must not exit");
+    assert!(app.running, "a deletion conflict must not exit");
     assert_eq!(
         fs::read_to_string(&first).expect("read first"),
         "one first\n",
@@ -679,7 +679,12 @@ fn quit_all_later_io_failure_keeps_running_and_remaining_text() {
     assert_eq!(app.buffers[1].text(), "two doomed\n");
     assert_eq!(app.buffers[2].text(), "three last\n");
     assert_eq!(app.unsaved_count(), 2);
-    assert_eq!(app.last_level(), Some(Level::Error));
+    let c = confirm(&mut app);
+    assert!(
+        c.prompt.contains("doomed.txt") && c.prompt.contains("deleted on disk"),
+        "the conflict names the deleted buffer: {}",
+        c.prompt
+    );
 }
 
 #[test]

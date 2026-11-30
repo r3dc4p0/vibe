@@ -317,6 +317,7 @@ pub enum ConfirmAction {
     Reload,
     OverwriteExternal {
         id: usize,
+        expected: Option<crate::filesystem::DestinationSnapshot>,
     },
     /// Overwrite an existing Save As destination, but only if it still has the
     /// metadata captured when the question was asked.

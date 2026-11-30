@@ -153,9 +153,11 @@ words and the first keystroke splits the group apart.
 `filesystem::save` writes to a temporary file in the same directory with a mode
 no broader than the target (0600 for a new file), copies ownership and the
 platform-supported xattrs/ACL, applies the final mode, `fsync`s it, and then
-publishes it. Existing targets are replaced with `std::fs::rename`; a new Save
-As target is published with `fs::hard_link`, which fails atomically if a
-destination appeared in the meantime. Successful publication is followed by a
+publishes it. An ordinary named-buffer save captures the destination once and
+uses that same identity for the conflict decision and the precondition: a
+baseline-absent path publishes with `fs::hard_link` only if still absent, and an
+existing target is replaced with `std::fs::rename` only after a final snapshot
+recheck. The same hard-link publication backs new Save As targets. Successful publication is followed by a
 directory `fsync`. A crash therefore leaves either the old file or the new one,
 never a truncated one. The buffer is only marked clean *after* publication and
 the required durability steps succeed — the editor never claims a save it did
@@ -198,8 +200,18 @@ What a change means is decided in `app::watch`, not in the watcher:
   keeping the caret's line and column and the scroll position;
 - a buffer with unsaved changes is **flagged, never reloaded**. Those edits are
   the only copy of themselves. The status bar carries `⚠ changed on disk` and
-  the existing save-time confirmation offers the choice;
-- a file that is deleted is flagged the same way, and the text stays.
+  the save-time confirmation offers `Overwrite`, `Reload from disk`, `Compare`
+  and `Cancel` (Cancel selected);
+- a file that is deleted is flagged the same way, and the text stays. A normal
+  save cannot silently recreate it: Overwrite publishes a new file only if the
+  path is still absent, and a file that reappears aborts the overwrite policy.
+
+`Compare` loads a point-in-time disk snapshot through the normal decoder
+(encoding/EOL included) and records the same mtime/length baseline, or creates
+an explicitly labelled empty document when the file is missing. It opens the existing read-only diff view and never reloads or mutates
+either side. Its snapshot is an ephemeral buffer removed when the view closes;
+the original dirty buffer and any pending quit decision remain untouched, so a
+save/quit must be retried after the comparison.
 
 Every branch records the new metadata as it goes, so the watcher's own view of
 a save the editor just performed compares equal and produces no reload. The

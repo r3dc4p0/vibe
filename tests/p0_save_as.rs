@@ -608,6 +608,7 @@ fn named_save_and_close_conflict_reload_keeps_the_tab_open() {
 
     close_save(&mut app);
     assert!(matches!(app.ui.overlay, Overlay::Confirm(_)));
+    plain(&mut app, KeyCode::Left); // Compare
     plain(&mut app, KeyCode::Left); // Reload from disk
     plain(&mut app, KeyCode::Enter);
 

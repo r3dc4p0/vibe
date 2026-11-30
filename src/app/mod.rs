@@ -171,6 +171,8 @@ pub struct App {
     /// already open, so nothing here can go stale against its text — closing
     /// one of the two closes the view (see `close_active`).
     pub diff: Option<DiffView>,
+    /// Document id of a temporary point-in-time comparison buffer, if any.
+    diff_ephemeral: Option<usize>,
     /// A comparison waiting for its file to finish loading.
     ///
     /// `(the buffer to compare with, the path being opened)`. Held rather than
@@ -299,6 +301,7 @@ impl App {
             pending_batch: None,
             save_failure_stage: None,
             diff: None,
+            diff_ephemeral: None,
             pending_compare: None,
             brackets_cache: None,
             last_click: None,

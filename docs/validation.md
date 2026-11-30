@@ -5,7 +5,7 @@ task ID below; a task either has a regression test, a passing lock test, or an
 explicit future verification method. Statuses describe **current evidence**, not
 intent.
 
-Last updated: 2026-11-30 (Phase 1 packet 1.4c).
+Last updated: 2026-11-30 (Phase 1 packet 1.5).
 
 ## Baseline (recorded before any test was added)
 
@@ -45,19 +45,22 @@ the focused tests below were run.
 | Phase 1 packet 1.4a focused gates | `p0_atomic_save` 10/10, filesystem unit tests 22/22, `p0_save_as` 18/18; full suite 817 passed |
 | Phase 1 packet 1.4b focused gates | `p0_atomic_save` 10/10, filesystem unit tests 34/34, `p0_save_as` 20/20, `p0_save_flows` 25/25, `workflow` 25/25, `watch` 8/8, `recovery` 10/10; full `cargo test --all-features` **831 passed, 1 ignored, 0 failed** |
 | Phase 1 packet 1.4c focused gates | `p0_atomic_save` 13/13, filesystem unit tests 37/37, `p0_save_as` 20/20, full `cargo test --all-features` **837 passed, 1 ignored, 0 failed** |
+| Phase 1 packet 1.5 focused gates | `external_conflict` 15/15, filesystem unit tests 39/39, `p0_save_flows` 25/25, `p0_save_as` 20/20, `workflow` 25/25; full `cargo test --all-features` **854 passed, 1 ignored, 0 failed** |
+| Phase 1 overall gate | **Passed GLM independent review**: no known silent overwrite, force-write conflict, partial replacement or failed-save corruption in reviewed paths. macOS runtime evidence; Windows/non-Unix identity and replacement limits remain explicitly unverified until Phase 7 |
 
 ## Phase checklist
 
 | Phase | Packet | Owner | State | Evidence | Review |
 |---|---|---|---|---|---|
 | 0 | Baseline + P0 reproduction + matrix | Phase 0 subagent | Complete; GLM gate passed | this document; focused runs below | independently verified by GLM |
-| 1.1 | Transactional, conflict-safe Save As + untitled save-close | Phase 1 subagent | Complete | `P0-SAVEAS-01..09`; 14 focused tests green | self-reviewed; independent review pending |
-| 1.2a | Save All / Quit All: modified-only, non-forced, cannot exit dirty | Phase 1 subagent | Complete | `P0-SAVEALL-01/02`, `P0-QUITALL-01/03/04/05`; 12 focused tests green | self-reviewed; independent review pending |
-| 1.2b | Unnamed Save As and conflict continuation in batch flows | Phase 1 subagent | Complete | `P0-SAVEALL-03`, `P0-QUITALL-06/07/08`; 25 batch + 18 Save As focused tests green | self-reviewed; pending GLM re-review |
-| 1.3 | Replace All capped-rescan behaviour | Phase 1 subagent | Complete | `P0-REPLACE-01/02/03`; 6 focused lib regressions green | self-reviewed; pending GLM review |
-| 1.4a | Atomic-save primitive hardening | Phase 1 subagent | Complete | `P0-ATOMIC-01..04/08..10`; 10 integration + 22 filesystem unit tests, full suite green | self-reviewed; pending GLM review |
-| 1.4b | Save As no-clobber publication + confirmed identity | Phase 1 subagent | Complete | `P0-ATOMIC-11..15`; 34 filesystem + 20 Save As tests, full suite green | self-reviewed; pending GLM review |
-| 1.4c | Ownership/ACL/xattr policy + Windows semantic checks | Phase 1 subagent | Complete | `P0-ATOMIC-16/17/18`; 13 atomic + 37 filesystem tests; Windows runtime remains Phase 7 | self-reviewed; pending GLM review |
+| 1.1 | Transactional, conflict-safe Save As + untitled save-close | DeepSeek | Complete | `P0-SAVEAS-01..10`; focused and full-suite gates green | **GLM passed**; destination race closed in 1.4b/1.5 |
+| 1.2a | Save All / Quit All: modified-only, non-forced, cannot exit dirty | DeepSeek | Complete | `P0-SAVEALL-01/02`, `P0-QUITALL-01/03/04/05`; focused and full-suite gates green | **GLM passed** after routing fixes in 1.2b |
+| 1.2b | Unnamed Save As and conflict continuation in batch flows | DeepSeek | Complete | `P0-SAVEALL-03`, `P0-QUITALL-06..09`; 25 batch tests green | **GLM passed**; stale quit intent and routing findings resolved |
+| 1.3 | Replace All capped-rescan behaviour | DeepSeek | Complete | `P0-REPLACE-01/02/03`; focused and full-suite gates green | **GLM passed** |
+| 1.4a | Atomic-save primitive hardening | DeepSeek | Complete | `P0-ATOMIC-01..04/08..10`; failure-injection and full-suite gates green | **GLM passed** after long-name and cleanup fixes |
+| 1.4b | Save As no-clobber publication + confirmed identity | DeepSeek | Complete | `P0-ATOMIC-11..15`; race and failure-injection gates green | **GLM passed** after published-state diagnostics fix |
+| 1.4c | Ownership/ACL/xattr policy + Windows semantic checks | DeepSeek | Complete on macOS | `P0-ATOMIC-16/17/18`; metadata and unsafe-wrapper review green | **GLM passed**; Linux/Windows runtime remains Phase 7 |
+| 1.5 | External deletion/change compare, reload and save choices | DeepSeek + Kimi integration | Complete on macOS | `P0-EXTERNAL-01..06`; 15 focused tests and 854-test suite green | **GLM passed overall Phase 1** after single-capture and compare-baseline fixes |
 | 2+ | Domain audits | TBD | Not started | matrix rows marked Pending audit | pending |
 
 ## P0 findings
@@ -114,6 +117,12 @@ test reaches yet.
 | `P0-ATOMIC-16` | Atomic replacement drops owner/group/ACL/xattrs | **Fixed / Tested on macOS; Linux runtime unverified** | Existing targets preserve same-owner/group (fchown), all listed xattrs (safe rustix list/get/set, including a >4 KiB value), and macOS ACLs (narrow fcopyfile ACL wrapper). Ordering is chown → xattrs → ACL → final chmod → file sync → publication. Metadata read/copy/chown failures fail the save, clean the temp and keep the original. |
 | `P0-ATOMIC-17` | New direct dependency or unsafe wrapper is unnecessary/unjustified | **Accepted / narrow** | `rustix 1.1.5` was already transitive; it becomes a direct dependency with only `fs`+`std`, adding no packages or version change. Exactly one new 1.4c unsafe block exists: macOS `fcopyfile(COPYFILE_ACL)` with manually paired `copyfile_state_alloc`/`copyfile_state_free` and SAFETY comments. The doc-hidden `SaveFailureStage` is `#[non_exhaustive]`. |
 | `P0-ATOMIC-18` | Windows replacement semantics unstated/unvalidated | **Documented; runtime unverified (Phase 7)** | `tests` contain `cfg(windows)` source-level checks for replace-existing and hard-link new publication/safe-unsupported error. Docs cite current stable `std::fs::rename` replace behavior. No Windows runtime is claimed on this macOS host. |
+| `P0-EXTERNAL-01` | Deleted files are silently recreated; appeared files at new paths are overwritten | **Fixed / Locked** | `changed_on_disk` now treats baseline→missing and no-baseline→appeared as changes; missing→missing is unchanged. Unit and real-App deletion/appearance tests pass. |
+| `P0-EXTERNAL-02` | Conflict menu cannot inspect the disk without reloading; temp comparison buffers leak | **Fixed / Locked** | Menu is Overwrite/Reload/Compare/Cancel (Cancel default). Compare uses a read-only decoded point-in-time snapshot, labels both sides, and supports missing disk. Snapshot buffer cleanup and close-diff behavior are asserted; original dirty buffer/pending quit remain intact. |
+| `P0-EXTERNAL-03` | Explicit Overwrite can clobber a second change or a reappeared file | **Fixed / Locked** | `OverwriteExternal` captures `Option<DestinationSnapshot>` at prompt and saves with `Snapshot` or `Absent`, rechecking before publication. Late same-file change and deleted-file reappearance tests abort with original/competitor bytes intact. |
+| `P0-EXTERNAL-04` | Normal save/close/quit routes bypass deletion safety or Reload discards the last copy | **Fixed / Locked** | Normal Save and Save All/Quit All use the same conflict route; missing-file Reload errors and keeps text/dirty. Deleted dirty Cancel/reload/overwrite and named save-and-close Compare tests pass. |
+| `P0-EXTERNAL-05` | Ordinary save reads the destination twice or uses `Replace`, so a post-check create/change is clobbered | **Fixed / Locked** | `write_buffer` captures `Option<DestinationSnapshot>` once and uses it for the conflict decision, dialog identity and precondition. Baseline absent always chooses `Absent`, even with warnings disabled; baseline present chooses `Snapshot(captured)`. Two injected post-check tests preserve text/dirty and sentinels with `warn_external_change=false`. |
+| `P0-EXTERNAL-06` | The Compare snapshot has a path but no disk baseline and could be saved through a misleading no-baseline dialog | **Fixed / Locked** | The snapshot now carries `set_disk_meta(loaded.mtime, Some(loaded.len))`. A real-App test focuses it, writes newer disk bytes, proves the loaded baseline, and shows Ctrl+S conflicts while preserving the newer file; comparison buffers still clean up. |
 
 ### Metadata policy matrix
 
@@ -290,6 +299,26 @@ cargo test --all-features
   837 passed; 1 ignored; 0 failed
 ```
 
+```
+# Phase 1 packet 1.5 (after implementation)
+cargo test --test external_conflict -- --test-threads=1
+  15 passed; 0 failed
+
+cargo test --lib filesystem::tests -- --test-threads=1
+  39 passed; 0 failed
+
+cargo test --lib -- --test-threads=1
+  359 passed; 0 failed; 0 ignored
+
+cargo test --test p0_save_flows --test p0_save_as --test workflow -- --test-threads=1
+  25 passed; 0 failed   (p0_save_flows)
+  20 passed; 0 failed   (p0_save_as)
+  25 passed; 0 failed   (workflow)
+
+cargo test --all-features
+  854 passed; 1 ignored; 0 failed
+```
+
 ```text
 # Phase 0 historical results (before packet 1.1)
 # Test names below are the historical ones; hard-link/dangling-symlink tests
@@ -337,7 +366,7 @@ their guarantees. Each row names the intended first verification method.
 | Autopairs | — | `tests/autopair.rs` not audited | Pending audit |
 | Multicursor | — | `tests/multi_cursor.rs` not audited | Pending audit |
 | Search | `P0-REPLACE-01/02/03` | capped/complete boundary, persistent refusal, captures, multiline, multicursor, undo and refreshed search green; existing large-search suite green | P0 populated; 1.3 complete |
-| Files / tabs | `P0-SAVEAS-01..10`, `P0-SAVEALL-01..03`, `P0-QUITALL-01..09`, `P0-ATOMIC-01..18` | Save As/all/quit flows green; atomic primitive, hard-link refusal, symlink preservation, mode/stage failures green | P0 populated; 1.1-1.4c complete |
+| Files / tabs | `P0-SAVEAS-01..10`, `P0-SAVEALL-01..03`, `P0-QUITALL-01..09`, `P0-ATOMIC-01..18`, `P0-EXTERNAL-01..06` | Save As/all/quit flows green; atomic primitive, hard-link refusal, symlink preservation, mode/stage failures green | P0 populated; 1.1-1.5 complete |
 | Encodings / EOL | `P0-ATOMIC-05/06/07` | UTF-16 LE BOM + CRLF, mixed CR+LF, permission preservation lock tests; existing unit tests | P0 populated |
 | Recovery | — | `tests/recovery.rs` not audited | Pending audit |
 | Splits / panes | — | `tests/split.rs` not audited | Pending audit |
@@ -376,10 +405,10 @@ their guarantees. Each row names the intended first verification method.
    dir-sync failure reports an error with new bytes visible and durability
    uncertain. 1.4c adds existing-target ownership/group, xattr and macOS ACL
    preservation; see the metadata policy matrix.
-6. **External deletion — Phase 1.5.** `changed_on_disk` still returns false when
-   the file is missing (`metadata_of` → `None`), so a normal save can recreate a
-   deleted file without warning. Explicitly deferred to Phase 1.5; not changed
-   by 1.4b.
+6. **External deletion — 1.5 done.** Baseline→missing and
+   no-baseline→appeared are changes; missing→missing is unchanged. Deleted
+   dirty files require explicit Overwrite, and a reappearing file aborts that
+   choice. Compare provides a read-only snapshot without discarding text.
 7. **Save All messaging.** Partial stops now name the blocking buffer and never
    claim success, but the successful summary remains count-only (`Saved N
    buffer(s)`); per-buffer detail is still a later UX refinement.
@@ -389,7 +418,6 @@ their guarantees. Each row names the intended first verification method.
    final check→rename window remains non-atomic: a writer changing the file
    between that check and rename can still race. Unsupported hard-link
    publication fails safely. Non-Unix identity falls back to mtime+length.
-   Normal `Replace` saves (not new Save As) retain the ordinary rename gap.
    Save-time normalisation runs before the write, so a failed Save As can leave
    the buffer's trailing whitespace/final newline normalised while still dirty;
    the on-disk bytes are untouched.
@@ -419,6 +447,11 @@ their guarantees. Each row names the intended first verification method.
     source-level tested only, with runtime validation deferred to Phase 7.
     Cross-owner/root-owned fchown refusal is code-path-only. Platform-specific
     directory-sync guarantees remain platform-dependent.
+14. **External Compare lifecycle limits.** The disk snapshot is read
+    synchronously and held as an in-memory document for the read-only diff, so a
+    very large file can block the UI and costs one extra copy; async comparison is
+    Phase 3 work. The snapshot is point-in-time and never auto-refreshes while the
+    comparison is open.
 
 ## Recommended Phase 1 packets
 
@@ -450,6 +483,10 @@ Bounded, independently reviewable, each starting from the red tests:
    macOS ACL via a narrow fcopyfile wrapper, failure cleanup, metadata matrix,
    and Windows source-level/CI-ready replacement tests. Runtime Windows metadata
    and Linux ACL execution remain Phase 7/platform gates.
+4d. **External deletion/change safety — 1.5 done.** Deletion/appearance-aware
+   `changed_on_disk`, read-only Compare snapshots, and snapshot/absent-guarded
+   explicit Overwrite across save/close/quit routes. Targets
+   `P0-EXTERNAL-01..06`.
 5. **Matrix expansion.** Audit one domain at a time against the domain matrix,
    replacing "Pending audit" with task IDs and evidence.
 
@@ -577,5 +614,21 @@ Phase 1 packet 1.4c (metadata + Windows semantics):
 - `docs/architecture.md` / `CONTRIBUTING.md` — metadata ordering, hard-link
   publication, Windows rename note, and the one narrow unsafe-ACL exception.
 - `docs/validation.md` — metadata policy matrix and exact platform limits.
+
+Phase 1 packet 1.5 (external deletion/compare):
+
+- `src/filesystem.rs` — `changed_on_disk` now treats baseline→missing and
+  no-baseline→appeared as changes; missing→missing remains unchanged.
+- `src/app/files.rs` / `src/ui/mod.rs` — external conflict captures
+  `Option<DestinationSnapshot>`, offers Overwrite/Reload/Compare/Cancel with
+  Cancel default, and explicit Overwrite uses Snapshot or Absent recheck.
+- `src/app/diff.rs` / `src/app/mod.rs` / `src/app/panes.rs` — ephemeral
+  point-in-time disk snapshot for Compare, decoded with encoding/EOL, missing
+  disk labelled explicitly, cleaned on Diff close without touching user
+  documents.
+- `tests/external_conflict.rs` — 15 focused deletion/appearance/compare/late
+  race/quit/close tests plus filesystem deletion unit test.
+- `docs/keybindings.md` / `docs/architecture.md` — visible conflict choices,
+  deletion retention, and read-only Compare lifecycle.
 
 No commit, tag, push or publish was performed.
