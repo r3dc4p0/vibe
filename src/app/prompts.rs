@@ -661,11 +661,14 @@ impl App {
                 }
             },
             Overlay::Confirm(mut c) => match key.code {
-                KeyCode::Esc => {
-                    if matches!(c.action, ConfirmAction::SaveAsOverwrite { .. }) {
-                        self.cancel_save_as();
+                KeyCode::Esc => match &c.action {
+                    ConfirmAction::SaveAsOverwrite { .. } => self.cancel_save_as(),
+                    ConfirmAction::OverwriteExternal { .. } => {
+                        self.cancel_batch();
                     }
-                }
+                    ConfirmAction::Quit => self.cancel_quit_prompt(),
+                    _ => {}
+                },
                 KeyCode::Enter => {
                     super::files::handle_confirm(self, c.action.clone(), c.selected);
                 }

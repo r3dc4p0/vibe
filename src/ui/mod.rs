@@ -315,7 +315,9 @@ pub enum ConfirmAction {
     Quit,
     CloseBuffer(usize),
     Reload,
-    OverwriteExternal,
+    OverwriteExternal {
+        id: usize,
+    },
     /// Overwrite an existing Save As destination, but only if it still has the
     /// metadata captured when the question was asked.
     SaveAsOverwrite {

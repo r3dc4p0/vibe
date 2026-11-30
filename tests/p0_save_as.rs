@@ -525,3 +525,133 @@ fn escaping_the_overwrite_prompt_cancels_the_untitled_close_intent() {
         "untitled work"
     );
 }
+
+fn close_save(app: &mut vibe::app::App) {
+    ctrl(app, 'w');
+    // The default Close choice is "Save and close".
+    plain(app, KeyCode::Enter);
+}
+
+#[test]
+fn named_save_and_close_over_an_external_change_closes_after_explicit_overwrite() {
+    let scratch = Scratch::new();
+    let first = scratch.file("first.txt", "first\n");
+    let second = scratch.file("second.txt", "second\n");
+    let mut app = editor(scratch.path());
+    open(&mut app, &first);
+    open(&mut app, &second);
+    app.focus_buffer(0);
+    dirty(app.active_doc_mut().unwrap(), "mine ");
+    fs::write(&first, "external first\n").expect("external write");
+
+    close_save(&mut app);
+    assert!(
+        matches!(app.ui.overlay, Overlay::Confirm(_)),
+        "the external change pauses the close"
+    );
+    assert_eq!(app.buffers.len(), 2, "nothing closes before the decision");
+
+    plain(&mut app, KeyCode::Char('y')); // explicit Overwrite
+
+    assert_eq!(
+        fs::read_to_string(&first).expect("read first"),
+        "mine first\n"
+    );
+    assert_eq!(app.buffers.len(), 1, "only the intended tab closes");
+    assert_eq!(
+        app.active_doc().and_then(|d| d.path()),
+        Some(second.as_path())
+    );
+    assert!(matches!(app.ui.overlay, Overlay::None));
+}
+
+#[test]
+fn named_save_and_close_conflict_cancel_keeps_the_tab_and_clears_the_intent() {
+    let scratch = Scratch::new();
+    let first = scratch.file("first.txt", "first\n");
+    let second = scratch.file("second.txt", "second\n");
+    let later = scratch.path().join("later.txt");
+    let mut app = editor(scratch.path());
+    open(&mut app, &first);
+    open(&mut app, &second);
+    app.focus_buffer(0);
+    dirty(app.active_doc_mut().unwrap(), "mine ");
+    fs::write(&first, "external first\n").expect("external write");
+
+    close_save(&mut app);
+    assert!(matches!(app.ui.overlay, Overlay::Confirm(_)));
+    plain(&mut app, KeyCode::Enter); // default Cancel
+
+    assert!(matches!(app.ui.overlay, Overlay::None));
+    assert_eq!(app.buffers.len(), 2);
+    assert_eq!(app.buffers[0].text(), "mine first\n");
+    assert!(app.buffers[0].is_modified());
+    assert_eq!(
+        fs::read_to_string(&first).expect("read first"),
+        "external first\n"
+    );
+
+    // An unrelated ordinary Save As must not inherit the cancelled close.
+    save_as(&mut app, &later);
+    assert_eq!(app.buffers.len(), 2, "the cancelled close stayed cancelled");
+    assert_eq!(
+        fs::read_to_string(&later).expect("read later"),
+        "mine first\n"
+    );
+}
+
+#[test]
+fn named_save_and_close_conflict_reload_keeps_the_tab_open() {
+    let scratch = Scratch::new();
+    let first = scratch.file("first.txt", "first\n");
+    let second = scratch.file("second.txt", "second\n");
+    let mut app = editor(scratch.path());
+    open(&mut app, &first);
+    open(&mut app, &second);
+    app.focus_buffer(0);
+    dirty(app.active_doc_mut().unwrap(), "mine ");
+    fs::write(&first, "external first\n").expect("external write");
+
+    close_save(&mut app);
+    assert!(matches!(app.ui.overlay, Overlay::Confirm(_)));
+    plain(&mut app, KeyCode::Left); // Reload from disk
+    plain(&mut app, KeyCode::Enter);
+
+    assert_eq!(app.buffers.len(), 2, "reload is not a close");
+    assert_eq!(app.buffers[0].text(), "external first\n");
+    assert!(!app.buffers[0].is_modified());
+    assert_eq!(
+        fs::read_to_string(&first).expect("read first"),
+        "external first\n"
+    );
+}
+
+#[test]
+fn named_save_and_close_conflict_write_failure_keeps_the_tab_open() {
+    let scratch = Scratch::new();
+    let subdir = scratch.path().join("subdir");
+    fs::create_dir_all(&subdir).expect("create subdir");
+    let first = subdir.join("first.txt");
+    fs::write(&first, "first\n").expect("write first");
+    let second = scratch.file("second.txt", "second\n");
+    let mut app = editor(scratch.path());
+    open(&mut app, &first);
+    open(&mut app, &second);
+    app.focus_buffer(0);
+    dirty(app.active_doc_mut().unwrap(), "mine ");
+    fs::write(&first, "external first\n").expect("external write");
+
+    close_save(&mut app);
+    assert!(matches!(app.ui.overlay, Overlay::Confirm(_)));
+
+    // The write can no longer create its sibling temp file.
+    fs::remove_dir_all(&subdir).expect("remove subdir");
+    plain(&mut app, KeyCode::Char('y'));
+
+    assert!(app.running);
+    assert_eq!(app.buffers.len(), 2, "a failed save does not close the tab");
+    assert_eq!(app.buffers[0].text(), "mine first\n");
+    assert!(app.buffers[0].is_modified());
+    assert_eq!(app.last_level(), Some(vibe::ui::Level::Error));
+    assert!(matches!(app.ui.overlay, Overlay::None));
+}

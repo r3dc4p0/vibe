@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use tracing::{info, warn};
 
-use super::{App, Job, ASYNC_OPEN_THRESHOLD};
+use super::{App, BatchKind, Job, ASYNC_OPEN_THRESHOLD};
 use crate::buffer::Document;
 use crate::commands::Command;
 use crate::editing;
@@ -412,26 +412,60 @@ impl App {
     }
 
     pub fn save_all(&mut self) {
-        let indices: Vec<usize> = (0..self.buffers.len()).collect();
+        let ids: Vec<usize> = self
+            .buffers
+            .iter()
+            .filter(|doc| doc.is_modified())
+            .map(|doc| doc.id())
+            .collect();
+        if ids.is_empty() {
+            self.info("Nothing to save");
+            return;
+        }
+
         let mut saved = 0usize;
-        for idx in indices {
-            if self.buffers[idx].path().is_none() {
-                if self.buffers[idx].is_modified() {
-                    self.warn(format!(
-                        "{} has no file name; use Save As",
-                        self.buffers[idx].display_name()
-                    ));
-                }
+        for id in ids {
+            let Some(idx) = self.buffers.iter().position(|doc| doc.id() == id) else {
                 continue;
+            };
+            if !self.buffers[idx].is_modified() {
+                continue;
+            }
+            let name = self.buffers[idx].display_name();
+            if self.buffers[idx].path().is_none() {
+                if saved > 0 {
+                    self.info(format!("Saved {saved} buffer(s); {name} has no file name"));
+                }
+                self.save_as_prompt_for_batch(id, BatchKind::SaveAll);
+                return;
             }
             if self.write_buffer(idx, false) {
                 saved += 1;
+                continue;
             }
+            self.pending_batch = None;
+            if matches!(self.ui.overlay, Overlay::Confirm(_)) {
+                self.stop_save_all(saved, &name, "changed on disk");
+            }
+            // An I/O error already names the file and sets the error level.
+            return;
         }
+
         if saved > 0 {
             self.success(format!("Saved {saved} buffer(s)"));
         } else {
             self.info("Nothing to save");
+        }
+    }
+
+    /// Report where a batch stopped without claiming that everything was saved.
+    fn stop_save_all(&mut self, saved: usize, name: &str, reason: &str) {
+        if saved > 0 {
+            self.warn(format!(
+                "Saved {saved} buffer(s); stopped at {name}: {reason}"
+            ));
+        } else {
+            self.warn(format!("Save All stopped at {name}: {reason}"));
         }
     }
 
@@ -462,7 +496,9 @@ impl App {
                         "Cancel".to_string(),
                     ],
                     selected: 2,
-                    action: ConfirmAction::OverwriteExternal,
+                    action: ConfirmAction::OverwriteExternal {
+                        id: self.buffers[idx].id(),
+                    },
                 });
                 return false;
             }
@@ -538,13 +574,13 @@ impl App {
     /// original path, watch, bytes and dirty state untouched.
     pub(crate) fn save_to_path(&mut self, idx: usize, path: PathBuf) -> bool {
         if idx >= self.buffers.len() {
-            self.pending_close_after_save = None;
+            self.abandon_pending_after_failure();
             return false;
         }
         let path = self.resolve(&path);
 
         if path.is_dir() {
-            self.pending_close_after_save = None;
+            self.abandon_pending_after_failure();
             self.error(crate::Error::IsDirectory(path).user_message());
             return false;
         }
@@ -553,14 +589,14 @@ impl App {
         // particular, do not ask the user to overwrite the file with itself.
         if let Some(current) = self.buffers[idx].path() {
             if same_file_for_save(current, &path) {
-                self.pending_close_after_save = None;
+                self.abandon_pending_after_failure();
                 return self.write_buffer(idx, false);
             }
         }
 
         if path.exists() {
             let Some(expected) = filesystem::metadata_of(&path) else {
-                self.pending_close_after_save = None;
+                self.abandon_pending_after_failure();
                 self.error(format!(
                     "cannot inspect {}; Save As cancelled",
                     path.display()
@@ -581,9 +617,9 @@ impl App {
         let saved = self.write_buffer_at(idx, &path);
         if saved {
             self.adopt_saved_path(idx, &path);
-            self.finish_pending_close();
+            self.finish_pending_after_save();
         } else {
-            self.pending_close_after_save = None;
+            self.abandon_pending_after_failure();
         }
         saved
     }
@@ -591,16 +627,16 @@ impl App {
     /// Finish a confirmed overwrite of an existing Save As destination.
     fn finish_save_as_overwrite(&mut self, id: usize, path: &Path, expected: (SystemTime, u64)) {
         let Some(idx) = self.buffers.iter().position(|doc| doc.id() == id) else {
-            self.pending_close_after_save = None;
+            self.abandon_pending_after_failure();
             return;
         };
         if path.is_dir() {
-            self.pending_close_after_save = None;
+            self.abandon_pending_after_failure();
             self.error(crate::Error::IsDirectory(path.to_path_buf()).user_message());
             return;
         }
         if filesystem::metadata_of(path) != Some(expected) {
-            self.pending_close_after_save = None;
+            self.abandon_pending_after_failure();
             self.warn(format!(
                 "{} changed on disk after the overwrite was confirmed; Save As cancelled",
                 path.display()
@@ -610,9 +646,9 @@ impl App {
 
         if self.write_buffer_at(idx, path) {
             self.adopt_saved_path(idx, path);
-            self.finish_pending_close();
+            self.finish_pending_after_save();
         } else {
-            self.pending_close_after_save = None;
+            self.abandon_pending_after_failure();
         }
     }
 
@@ -699,17 +735,20 @@ impl App {
     // ------------------------------------------------------------- quitting
 
     pub fn request_quit(&mut self, all: bool) {
+        // Quit All is its documented "save all and quit": confirm_unsaved is
+        // about the ordinary Quit prompt, never permission to discard work.
+        if all {
+            self.pending_batch = Some(BatchKind::QuitAll);
+            self.resume_quit_all();
+            return;
+        }
+
         if self.has_unsaved() && self.config.editor.confirm_unsaved {
             self.quit_pending = true;
             let n = self.unsaved_count();
-            let prompt = if all {
-                format!("{n} buffer(s) have unsaved changes. Save them all before quitting?")
-            } else {
-                format!("{n} buffer(s) have unsaved changes.")
-            };
             self.ui.overlay = Overlay::Confirm(Confirm {
                 title: "Quit".to_string(),
-                prompt,
+                prompt: format!("{n} buffer(s) have unsaved changes."),
                 items: vec![
                     "Save all and quit".to_string(),
                     "Discard and quit".to_string(),
@@ -723,23 +762,44 @@ impl App {
         self.running = false;
     }
 
-    /// Save every modified buffer that has a path; returns true when all saved.
-    pub(crate) fn save_all_modified(&mut self) -> bool {
-        let indices: Vec<usize> = (0..self.buffers.len()).collect();
-        let mut ok = true;
-        for idx in indices {
+    /// Advance a pending Quit All after a save, reload or conflict decision.
+    ///
+    /// The modified set is rescanned by document id each time, so multiple
+    /// unnamed buffers and multiple conflicts cannot leave stale indices. A
+    /// conflict keeps the batch pending; only a genuinely clean pass quits.
+    fn resume_quit_all(&mut self) {
+        if self.pending_batch != Some(BatchKind::QuitAll) {
+            return;
+        }
+        let ids: Vec<usize> = self
+            .buffers
+            .iter()
+            .filter(|doc| doc.is_modified())
+            .map(|doc| doc.id())
+            .collect();
+        for id in ids {
+            let Some(idx) = self.buffers.iter().position(|doc| doc.id() == id) else {
+                continue;
+            };
             if !self.buffers[idx].is_modified() {
                 continue;
             }
             if self.buffers[idx].path().is_none() {
-                ok = false;
-                continue;
+                self.save_as_prompt_for_batch(id, BatchKind::QuitAll);
+                return;
             }
-            if !self.write_buffer(idx, true) {
-                ok = false;
+            if !self.write_buffer(idx, false) {
+                if matches!(self.ui.overlay, Overlay::Confirm(_)) {
+                    // The conflict dialog keeps the pending Quit All alive; its
+                    // accept/reload/cancel handler resumes or clears it.
+                    return;
+                }
+                self.abandon_pending_after_failure();
+                return;
             }
         }
-        ok
+        self.pending_batch = None;
+        self.quit_now();
     }
 
     pub(crate) fn quit_now(&mut self) {
@@ -879,9 +939,15 @@ impl App {
     }
 
     pub fn save_as_prompt(&mut self) {
-        // An ordinary Save As starts a fresh intent; never inherit a close
-        // that a previous, cancelled Save-and-close left behind.
+        // An ordinary Save As starts a fresh intent; never inherit a close or
+        // an all-buffer batch left behind by a cancelled operation.
         self.pending_close_after_save = None;
+        self.pending_batch = None;
+        self.open_save_as_prompt();
+    }
+
+    /// Open the Save As prompt without touching pending operation state.
+    fn open_save_as_prompt(&mut self) {
         let Some(idx) = self.active_index() else {
             return;
         };
@@ -897,13 +963,114 @@ impl App {
     /// Open Save As for an untitled buffer whose tab should close only after the
     /// destination write succeeds.
     fn save_as_prompt_then_close(&mut self, id: usize) {
-        self.save_as_prompt();
         self.pending_close_after_save = Some(id);
+        self.pending_batch = None;
+        self.open_save_as_prompt();
     }
 
-    /// Drop any pending Save-and-close intent after a cancel.
+    /// Open Save As for the document that is blocking an all-buffer batch.
+    ///
+    /// The buffer is made active first so the prompt, the tab and every
+    /// subsequent decision refer to the same document. The document id is
+    /// resolved again on every resume, so saving one unnamed buffer cannot leave
+    /// a stale index for the next one.
+    fn save_as_prompt_for_batch(&mut self, id: usize, kind: BatchKind) {
+        let Some(idx) = self.buffers.iter().position(|doc| doc.id() == id) else {
+            self.cancel_batch();
+            return;
+        };
+        self.focus_buffer(idx);
+        self.pending_close_after_save = None;
+        self.pending_batch = Some(kind);
+        self.open_save_as_prompt();
+    }
+
+    /// Drop any pending Save-and-close/batch intent after a cancel.
     pub(crate) fn cancel_save_as(&mut self) {
         self.pending_close_after_save = None;
+        if let Some(kind) = self.pending_batch.take() {
+            self.quit_pending = false;
+            match kind {
+                BatchKind::SaveAll => {
+                    let left = self.unsaved_count();
+                    self.warn(format!(
+                        "Save All cancelled; {left} buffer(s) still unsaved"
+                    ));
+                }
+                BatchKind::QuitAll => {
+                    self.warn("Quit All cancelled; unsaved buffers are kept");
+                }
+            }
+            return;
+        }
+        self.info("Save cancelled");
+    }
+
+    /// Drop a pending all-buffer batch after a conflict was cancelled.
+    ///
+    /// Returns true when there was a batch to cancel. A pending Save-and-close
+    /// is always dropped too: a cancelled/failed conflict must leave the tab
+    /// open.
+    pub(crate) fn cancel_batch(&mut self) -> bool {
+        self.pending_close_after_save = None;
+        let Some(kind) = self.pending_batch.take() else {
+            return false;
+        };
+        self.quit_pending = false;
+        match kind {
+            BatchKind::SaveAll => {
+                let left = self.unsaved_count();
+                self.warn(format!(
+                    "Save All cancelled; {left} buffer(s) still unsaved"
+                ));
+            }
+            BatchKind::QuitAll => {
+                self.warn("Quit All cancelled; unsaved buffers are kept");
+            }
+        }
+        true
+    }
+
+    /// Esc in the ordinary Quit dialog forgets the quit intent.
+    pub(crate) fn cancel_quit_prompt(&mut self) {
+        self.quit_pending = false;
+    }
+
+    /// A Save As write failed: no batch can continue, and nothing may quit.
+    fn abandon_pending_after_failure(&mut self) {
+        self.pending_close_after_save = None;
+        if let Some(kind) = self.pending_batch.take() {
+            if kind == BatchKind::QuitAll {
+                self.quit_pending = false;
+            }
+        }
+    }
+
+    /// The pending operation whose Save As just succeeded.
+    ///
+    /// Quit All resumes immediately. Save All is allowed to pause after naming;
+    /// it says so and asks for an explicit repeat for the remaining buffers.
+    fn finish_pending_after_save(&mut self) {
+        self.finish_pending_close();
+        let Some(kind) = self.pending_batch.take() else {
+            return;
+        };
+        match kind {
+            BatchKind::QuitAll => {
+                self.pending_batch = Some(BatchKind::QuitAll);
+                self.resume_quit_all();
+            }
+            BatchKind::SaveAll => {
+                let left = self.unsaved_count();
+                if left > 0 {
+                    self.warn(format!(
+                        "{left} buffer(s) still unsaved — repeat Save All to save them"
+                    ));
+                } else {
+                    self.success("All modified buffers saved");
+                }
+            }
+        }
     }
 }
 
@@ -1037,12 +1204,12 @@ pub fn apply_completion(input: &str, choice: &str) -> String {
 pub(crate) fn handle_confirm(app: &mut App, action: ConfirmAction, choice: usize) {
     match (action, choice) {
         (ConfirmAction::Quit, 0) => {
-            if app.save_all_modified() {
-                app.quit_now();
-            } else {
-                app.ui.overlay = Overlay::None;
-                app.warn("Some buffers could not be saved; fix the errors or discard");
-            }
+            // "Save all and quit" in the ordinary Quit dialog is the same
+            // batch as Quit All: unnamed buffers get Save As, conflicts are
+            // confirmed, and only a genuinely clean pass exits.
+            app.pending_batch = Some(BatchKind::QuitAll);
+            app.quit_pending = true;
+            app.resume_quit_all();
         }
         (ConfirmAction::Quit, 1) => app.quit_now(),
         (ConfirmAction::Quit, _) => {
@@ -1058,8 +1225,16 @@ pub(crate) fn handle_confirm(app: &mut App, action: ConfirmAction, choice: usize
             if app.buffers[idx].path().is_none() {
                 // An untitled buffer needs a name before it can be saved.
                 app.save_as_prompt_then_close(id);
-            } else if app.write_buffer(idx, false) {
-                app.remove_buffer(idx);
+            } else {
+                // A named close may pause on the external-change dialog. Keep
+                // the close intent by document id; accept closes, while
+                // cancel/reload/failure must leave the tab open.
+                app.pending_close_after_save = Some(id);
+                if app.write_buffer(idx, false) {
+                    app.finish_pending_close();
+                } else if !matches!(app.ui.overlay, Overlay::Confirm(_)) {
+                    app.pending_close_after_save = None;
+                }
             }
         }
         (ConfirmAction::CloseBuffer(idx), 1) => {
@@ -1110,23 +1285,42 @@ pub(crate) fn handle_confirm(app: &mut App, action: ConfirmAction, choice: usize
             }
         }
         (ConfirmAction::Reload, _) => app.ui.overlay = Overlay::None,
-        (ConfirmAction::OverwriteExternal, 0) => {
+        (ConfirmAction::OverwriteExternal { id }, 0) => {
             app.ui.overlay = Overlay::None;
-            if let Some(idx) = app.active_index() {
-                app.write_buffer(idx, true);
+            if let Some(idx) = app.buffers.iter().position(|doc| doc.id() == id) {
+                if app.write_buffer(idx, true) {
+                    app.finish_pending_close();
+                    app.resume_quit_all();
+                } else {
+                    app.abandon_pending_after_failure();
+                }
+            } else {
+                app.cancel_batch();
             }
         }
-        (ConfirmAction::OverwriteExternal, 1) => {
+        (ConfirmAction::OverwriteExternal { id }, 1) => {
             app.ui.overlay = Overlay::None;
-            if let Some(idx) = app.active_index() {
+            // Explicit reload abandons a pending close: the tab stays open with
+            // the disk text.
+            app.pending_close_after_save = None;
+            if let Some(idx) = app.buffers.iter().position(|doc| doc.id() == id) {
                 if let Some(path) = app.buffers[idx].path().map(Path::to_path_buf) {
                     app.reload_buffer(idx, &path);
                 }
+                if !app.buffers[idx].is_modified() {
+                    app.resume_quit_all();
+                } else {
+                    app.abandon_pending_after_failure();
+                }
+            } else {
+                app.cancel_batch();
             }
         }
-        (ConfirmAction::OverwriteExternal, _) => {
+        (ConfirmAction::OverwriteExternal { .. }, _) => {
             app.ui.overlay = Overlay::None;
-            app.info("Save cancelled");
+            if !app.cancel_batch() {
+                app.info("Save cancelled");
+            }
         }
         (ConfirmAction::SaveAsOverwrite { id, path, expected }, 0) => {
             app.ui.overlay = Overlay::None;
@@ -1135,7 +1329,6 @@ pub(crate) fn handle_confirm(app: &mut App, action: ConfirmAction, choice: usize
         (ConfirmAction::SaveAsOverwrite { .. }, _) => {
             app.ui.overlay = Overlay::None;
             app.cancel_save_as();
-            app.info("Save cancelled");
         }
     }
 }

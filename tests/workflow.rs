@@ -532,7 +532,11 @@ fn quitting_refuses_to_discard_when_saving_fails() {
         "the editor must stay open when it could not save"
     );
     assert_eq!(text(&app), "keep me\n!", "the work is still in the buffer");
-    assert_eq!(app.last_level(), Some(vibe::ui::Level::Warn));
+    assert_eq!(
+        app.last_level(),
+        Some(vibe::ui::Level::Error),
+        "the original save error is kept, not replaced by a generic warning"
+    );
 }
 
 #[test]

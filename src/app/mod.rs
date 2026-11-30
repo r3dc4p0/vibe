@@ -72,6 +72,13 @@ type BracketCache = Option<(usize, u64, usize, Option<(usize, usize)>)>;
 /// painting (and can show "Opening …") instead of freezing.
 const ASYNC_OPEN_THRESHOLD: u64 = 4 * 1024 * 1024;
 
+/// Which all-buffer flow a pending Save As belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BatchKind {
+    SaveAll,
+    QuitAll,
+}
+
 /// Main application object.
 pub struct App {
     pub buffers: Vec<Document>,
@@ -120,6 +127,11 @@ pub struct App {
     /// Set by Save-and-close on an untitled buffer. Cleared by every cancel or
     /// failure path so a later ordinary Save As cannot close the tab.
     pending_close_after_save: Option<usize>,
+    /// A Save All / Quit All batch waiting on a Save As or conflict decision.
+    ///
+    /// Narrow on purpose: there is no event-loop queue, just the kind of batch
+    /// and a fresh scan of modified document ids whenever it resumes.
+    pending_batch: Option<BatchKind>,
     brackets_cache: BracketCache,
     /// Last mouse press, for double- and triple-click selection.
     last_click: Option<(Instant, u16, u16)>,
@@ -282,6 +294,7 @@ impl App {
             index_loading: false,
             quit_pending: false,
             pending_close_after_save: None,
+            pending_batch: None,
             diff: None,
             pending_compare: None,
             brackets_cache: None,
