@@ -12,7 +12,8 @@ pub mod input;
 pub mod loading;
 pub mod overlays;
 
-use std::time::Instant;
+use std::path::PathBuf;
+use std::time::{Instant, SystemTime};
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -315,6 +316,13 @@ pub enum ConfirmAction {
     CloseBuffer(usize),
     Reload,
     OverwriteExternal,
+    /// Overwrite an existing Save As destination, but only if it still has the
+    /// metadata captured when the question was asked.
+    SaveAsOverwrite {
+        id: usize,
+        path: PathBuf,
+        expected: (SystemTime, u64),
+    },
     /// Pick an indentation from a menu; the choice is the item index.
     SetIndent,
 }

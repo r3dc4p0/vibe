@@ -464,6 +464,14 @@ impl App {
     }
 
     pub(crate) fn replace_all_with(&mut self, replacement: &str, regex: bool) {
+        self.replace_all_with_full_limit(replacement, regex, search::FULL_MATCHES);
+    }
+
+    /// `full_limit` is the budget for the confirming rescan. Production always
+    /// passes [`search::FULL_MATCHES`]; the P0 regression test passes a tiny
+    /// budget so the "still capped after the full scan" branch can be reached
+    /// without building a four-million-match document.
+    fn replace_all_with_full_limit(&mut self, replacement: &str, regex: bool, full_limit: usize) {
         let replacement = replacement.to_string();
         let Some(idx) = self.active_index() else {
             return;
@@ -473,8 +481,7 @@ impl App {
         // a blocking scan is acceptable: applying millions of edits blocks
         // anyway, and a wrong answer here corrupts the file.
         if self.search.matches.truncated {
-            self.search
-                .rescan_with(&self.buffers[idx], search::FULL_MATCHES);
+            self.search.rescan_with(&self.buffers[idx], full_limit);
         }
         if self.search.ranges().is_empty() {
             self.info("No matches to replace");
@@ -614,7 +621,9 @@ impl App {
                 }
             },
             Overlay::SaveAs(mut p) => match key.code {
-                KeyCode::Esc => {}
+                KeyCode::Esc => {
+                    self.cancel_save_as();
+                }
                 KeyCode::Enter => {
                     let value = p.input.value().trim().to_string();
                     if value.is_empty() {
@@ -652,7 +661,11 @@ impl App {
                 }
             },
             Overlay::Confirm(mut c) => match key.code {
-                KeyCode::Esc => {}
+                KeyCode::Esc => {
+                    if matches!(c.action, ConfirmAction::SaveAsOverwrite { .. }) {
+                        self.cancel_save_as();
+                    }
+                }
                 KeyCode::Enter => {
                     super::files::handle_confirm(self, c.action.clone(), c.selected);
                 }
@@ -1072,4 +1085,36 @@ fn parse_line_col(value: &str) -> Option<(usize, Option<usize>)> {
     }
     let col = parts.next().and_then(|c| c.trim().parse::<usize>().ok());
     Some((line, col))
+}
+
+#[cfg(test)]
+mod p0_regression {
+    use super::*;
+    use crate::buffer::Document;
+    use crate::config::Config;
+
+    /// Replace All refuses to leave a partially rewritten document when the
+    /// confirming scan is still capped. Production's cap is
+    /// [`search::FULL_MATCHES`] (four million); the test injects a budget of
+    /// three so the branch is reachable without a multi-gigabyte fixture.
+    #[test]
+    fn replace_all_does_not_edit_a_prefix_after_a_capped_full_rescan() {
+        let mut app = App::headless(std::env::temp_dir(), Config::default());
+        let body = "a a a a a a a a a a";
+        app.buffers[0] = Document::from_text(body, None);
+        app.search.query = Query::literal("a");
+        app.search.rescan_with(&app.buffers[0], 3);
+        assert!(
+            app.search.matches.truncated,
+            "fixture must leave the search capped"
+        );
+
+        app.replace_all_with_full_limit("z", false, 3);
+
+        assert_eq!(
+            app.buffers[0].text(),
+            body,
+            "a rescan that is still capped must not apply a prefix of the replacements"
+        );
+    }
 }

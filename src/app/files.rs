@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use tracing::{info, warn};
 
@@ -470,6 +470,14 @@ impl App {
 
         // Apply save-time normalisations to the buffer, not just to the bytes,
         // so memory and disk stay identical and the change can be undone.
+        self.write_buffer_at(idx, &path)
+    }
+
+    /// Normalise and write `path` for buffer `idx`.
+    ///
+    /// Conflict checks belong to the caller: this is the shared tail of an
+    /// ordinary save and a Save As that has already resolved its destination.
+    fn write_buffer_at(&mut self, idx: usize, path: &Path) -> bool {
         if self.config.files.trim_trailing_whitespace {
             editing::trim_trailing_whitespace(&mut self.buffers[idx]);
         }
@@ -494,14 +502,14 @@ impl App {
         let encoding = doc.encoding();
         let bom = doc.bom();
 
-        match filesystem::save(&path, &text, eol, encoding, bom) {
+        match filesystem::save(path, &text, eol, encoding, bom) {
             Ok(outcome) => {
                 let doc = &mut self.buffers[idx];
                 doc.mark_saved();
-                let meta = filesystem::metadata_of(&path);
+                let meta = filesystem::metadata_of(path);
                 doc.set_disk_meta(meta.map(|m| m.0), meta.map(|m| m.1));
                 doc.set_externally_modified(false);
-                self.add_recent(&path);
+                self.add_recent(path);
                 self.success(format!(
                     "Saved {} ({} bytes)",
                     path.display(),
@@ -522,23 +530,110 @@ impl App {
         }
     }
 
-    /// Save buffer `idx` to a new path.
+    /// Save buffer `idx` to a new path, after the Save As prompt is submitted.
+    ///
+    /// Nothing about the buffer changes until the destination write succeeds:
+    /// an existing distinct file is confirmed first, the destination metadata
+    /// is rechecked when the overwrite is accepted, and a failure leaves the
+    /// original path, watch, bytes and dirty state untouched.
     pub(crate) fn save_to_path(&mut self, idx: usize, path: PathBuf) -> bool {
         if idx >= self.buffers.len() {
+            self.pending_close_after_save = None;
             return false;
         }
         let path = self.resolve(&path);
-        self.buffers[idx].set_path(Some(path.clone()));
-        // A new path means the previous disk metadata is meaningless.
-        self.buffers[idx].set_disk_meta(None, None);
-        // The watch follows the file, not the buffer: the old directory has no
-        // further claim on this document, and the new one has all of it. This
-        // is done before the write, because a failed save still leaves the
-        // buffer pointing at the new name.
+
+        if path.is_dir() {
+            self.pending_close_after_save = None;
+            self.error(crate::Error::IsDirectory(path).user_message());
+            return false;
+        }
+
+        // Saving to the file the buffer already owns is an ordinary save. In
+        // particular, do not ask the user to overwrite the file with itself.
+        if let Some(current) = self.buffers[idx].path() {
+            if same_file_for_save(current, &path) {
+                self.pending_close_after_save = None;
+                return self.write_buffer(idx, false);
+            }
+        }
+
+        if path.exists() {
+            let Some(expected) = filesystem::metadata_of(&path) else {
+                self.pending_close_after_save = None;
+                self.error(format!(
+                    "cannot inspect {}; Save As cancelled",
+                    path.display()
+                ));
+                return false;
+            };
+            let id = self.buffers[idx].id();
+            self.ui.overlay = Overlay::Confirm(Confirm {
+                title: "Overwrite file".to_string(),
+                prompt: format!("{} already exists. Overwrite it?", path.display()),
+                items: vec!["Overwrite".to_string(), "Cancel".to_string()],
+                selected: 1,
+                action: ConfirmAction::SaveAsOverwrite { id, path, expected },
+            });
+            return false;
+        }
+
+        let saved = self.write_buffer_at(idx, &path);
+        if saved {
+            self.adopt_saved_path(idx, &path);
+            self.finish_pending_close();
+        } else {
+            self.pending_close_after_save = None;
+        }
+        saved
+    }
+
+    /// Finish a confirmed overwrite of an existing Save As destination.
+    fn finish_save_as_overwrite(&mut self, id: usize, path: &Path, expected: (SystemTime, u64)) {
+        let Some(idx) = self.buffers.iter().position(|doc| doc.id() == id) else {
+            self.pending_close_after_save = None;
+            return;
+        };
+        if path.is_dir() {
+            self.pending_close_after_save = None;
+            self.error(crate::Error::IsDirectory(path.to_path_buf()).user_message());
+            return;
+        }
+        if filesystem::metadata_of(path) != Some(expected) {
+            self.pending_close_after_save = None;
+            self.warn(format!(
+                "{} changed on disk after the overwrite was confirmed; Save As cancelled",
+                path.display()
+            ));
+            return;
+        }
+
+        if self.write_buffer_at(idx, path) {
+            self.adopt_saved_path(idx, path);
+            self.finish_pending_close();
+        } else {
+            self.pending_close_after_save = None;
+        }
+    }
+
+    /// Point the document at a successfully written destination and move the
+    /// watch with it. Never called before the bytes are on disk.
+    fn adopt_saved_path(&mut self, idx: usize, path: &Path) {
         let id = self.buffers[idx].id();
         self.untrack_path(id);
-        self.track_path(id, &path);
-        self.write_buffer(idx, true)
+        self.buffers[idx].set_path(Some(path.to_path_buf()));
+        self.track_path(id, path);
+    }
+
+    /// Close the tab that asked for Save-and-close, if that document still
+    /// exists. The id, not the old index, is what identifies it.
+    fn finish_pending_close(&mut self) {
+        let Some(id) = self.pending_close_after_save.take() else {
+            return;
+        };
+        if let Some(idx) = self.buffers.iter().position(|doc| doc.id() == id) {
+            self.remove_buffer(idx);
+        }
     }
 
     /// Reload the active buffer from disk, discarding in-memory changes.
@@ -784,6 +879,9 @@ impl App {
     }
 
     pub fn save_as_prompt(&mut self) {
+        // An ordinary Save As starts a fresh intent; never inherit a close
+        // that a previous, cancelled Save-and-close left behind.
+        self.pending_close_after_save = None;
         let Some(idx) = self.active_index() else {
             return;
         };
@@ -794,6 +892,18 @@ impl App {
         let mut prompt = PathPrompt::new(initial);
         prompt.completion = complete_path(prompt.input.value(), &self.cwd);
         self.ui.overlay = Overlay::SaveAs(prompt);
+    }
+
+    /// Open Save As for an untitled buffer whose tab should close only after the
+    /// destination write succeeds.
+    fn save_as_prompt_then_close(&mut self, id: usize) {
+        self.save_as_prompt();
+        self.pending_close_after_save = Some(id);
+    }
+
+    /// Drop any pending Save-and-close intent after a cancel.
+    pub(crate) fn cancel_save_as(&mut self) {
+        self.pending_close_after_save = None;
     }
 }
 
@@ -806,6 +916,25 @@ fn same_file(a: &Path, b: &Path) -> bool {
         (Ok(x), Ok(y)) => x == y,
         _ => false,
     }
+}
+
+/// Same-file identity for Save As, including hard links where the platform
+/// exposes an inode. `same_file` above is kept lexical/canonical because it is
+/// also the "is this file already open?" question, where a hard link is a
+/// separate name; Save As only needs to know whether it would be writing the
+/// file it already owns.
+fn same_file_for_save(a: &Path, b: &Path) -> bool {
+    if same_file(a, b) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) {
+            return ma.dev() == mb.dev() && ma.ino() == mb.ino();
+        }
+    }
+    false
 }
 
 /// Recursively collect files under `root`, skipping noise directories.
@@ -922,7 +1051,14 @@ pub(crate) fn handle_confirm(app: &mut App, action: ConfirmAction, choice: usize
         }
         (ConfirmAction::CloseBuffer(idx), 0) => {
             app.ui.overlay = Overlay::None;
-            if app.write_buffer(idx, false) {
+            if idx >= app.buffers.len() {
+                return;
+            }
+            let id = app.buffers[idx].id();
+            if app.buffers[idx].path().is_none() {
+                // An untitled buffer needs a name before it can be saved.
+                app.save_as_prompt_then_close(id);
+            } else if app.write_buffer(idx, false) {
                 app.remove_buffer(idx);
             }
         }
@@ -990,6 +1126,15 @@ pub(crate) fn handle_confirm(app: &mut App, action: ConfirmAction, choice: usize
         }
         (ConfirmAction::OverwriteExternal, _) => {
             app.ui.overlay = Overlay::None;
+            app.info("Save cancelled");
+        }
+        (ConfirmAction::SaveAsOverwrite { id, path, expected }, 0) => {
+            app.ui.overlay = Overlay::None;
+            app.finish_save_as_overwrite(id, &path, expected);
+        }
+        (ConfirmAction::SaveAsOverwrite { .. }, _) => {
+            app.ui.overlay = Overlay::None;
+            app.cancel_save_as();
             app.info("Save cancelled");
         }
     }

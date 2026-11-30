@@ -117,6 +117,11 @@ pub fn open(app: &mut App, path: &Path) {
 /// Save the active buffer under a new name by driving the real Save As prompt.
 pub fn save_as(app: &mut App, path: &Path) {
     app.save_active(true);
+    type_save_as_path(app, path);
+}
+
+/// Fill the Save As prompt that is already open and submit it.
+pub fn type_save_as_path(app: &mut App, path: &Path) {
     // The prompt pre-fills the current directory; clear it first.
     ctrl(app, 'u');
     for ch in path.to_string_lossy().chars() {

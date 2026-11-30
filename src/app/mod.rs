@@ -115,6 +115,11 @@ pub struct App {
     pub index_loading: bool,
     /// Set while waiting for the user to confirm quitting.
     quit_pending: bool,
+    /// Document id whose tab should close after a pending Save As succeeds.
+    ///
+    /// Set by Save-and-close on an untitled buffer. Cleared by every cancel or
+    /// failure path so a later ordinary Save As cannot close the tab.
+    pending_close_after_save: Option<usize>,
     brackets_cache: BracketCache,
     /// Last mouse press, for double- and triple-click selection.
     last_click: Option<(Instant, u16, u16)>,
@@ -276,6 +281,7 @@ impl App {
             file_index: None,
             index_loading: false,
             quit_pending: false,
+            pending_close_after_save: None,
             diff: None,
             pending_compare: None,
             brackets_cache: None,
