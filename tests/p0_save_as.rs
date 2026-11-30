@@ -649,3 +649,96 @@ fn named_save_and_close_conflict_write_failure_keeps_the_tab_open() {
     assert_eq!(app.last_level(), Some(vibe::ui::Level::Error));
     assert!(matches!(app.ui.overlay, Overlay::None));
 }
+
+#[test]
+fn save_as_to_a_dangling_symlink_publishes_the_target_and_keeps_the_link() {
+    #[cfg(unix)]
+    {
+        use std::path::PathBuf;
+
+        fn temps(dir: &Path) -> Vec<PathBuf> {
+            fs::read_dir(dir)
+                .expect("read dir")
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    path.file_name()
+                        .map(|name| name.to_string_lossy().contains("vibe-tmp"))
+                        .unwrap_or(false)
+                })
+                .collect()
+        }
+
+        let scratch = Scratch::new();
+        let source = scratch.file("source.txt", "source\n");
+        let link_dir = scratch.path().join("links");
+        let target_dir = scratch.path().join("targets");
+        fs::create_dir(&link_dir).expect("link dir");
+        fs::create_dir(&target_dir).expect("target dir");
+        let target = target_dir.join("new-target.txt");
+        let link = link_dir.join("link.txt");
+        std::os::unix::fs::symlink(&target, &link).expect("dangling symlink");
+        let mut app = editor(scratch.path());
+        open(&mut app, &source);
+        dirty(app.active_doc_mut().unwrap(), "edited ");
+
+        save_as(&mut app, &link);
+
+        assert!(
+            matches!(app.ui.overlay, Overlay::None),
+            "a dangling target is absent, so this is a new-destination save"
+        );
+        assert_eq!(
+            fs::read_to_string(&target).expect("target"),
+            "edited source\n"
+        );
+        assert!(
+            fs::symlink_metadata(&link)
+                .expect("stat link")
+                .file_type()
+                .is_symlink(),
+            "the link survives the new publication"
+        );
+        assert_eq!(
+            app.active_doc().and_then(|d| d.path()),
+            Some(link.as_path())
+        );
+        assert!(!modified(&app));
+        assert!(temps(&link_dir).is_empty());
+        assert!(temps(&target_dir).is_empty());
+    }
+}
+
+#[test]
+fn new_save_as_publication_conflict_does_not_adopt_the_destination() {
+    let scratch = Scratch::new();
+    let source = scratch.file("source.txt", "source\n");
+    let target = scratch.path().join("raced-new.txt");
+    let mut app = editor(scratch.path());
+    open(&mut app, &source);
+    dirty(app.active_doc_mut().unwrap(), "edited ");
+
+    app.save_active(true);
+    ctrl(&mut app, 'u');
+    for ch in target.to_string_lossy().chars() {
+        plain(&mut app, KeyCode::Char(ch));
+    }
+    app.inject_save_failure(SaveFailureStage::HardLink);
+    plain(&mut app, KeyCode::Enter);
+
+    assert_eq!(app.last_level(), Some(vibe::ui::Level::Error));
+    let message = app.last_message().unwrap_or_default();
+    assert!(message.contains("already exists"), "actionable: {message}");
+    assert!(message.contains("not overwritten"), "actionable: {message}");
+    assert!(
+        !target.exists(),
+        "the competing destination is not replaced"
+    );
+    assert_eq!(
+        app.active_doc().and_then(|d| d.path()),
+        Some(source.as_path()),
+        "a failed new publication does not rebind the buffer"
+    );
+    assert!(modified(&app));
+    assert!(matches!(app.ui.overlay, Overlay::None));
+}

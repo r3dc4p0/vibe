@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use tracing::{info, warn};
 
@@ -512,14 +512,19 @@ impl App {
 
         // Apply save-time normalisations to the buffer, not just to the bytes,
         // so memory and disk stay identical and the change can be undone.
-        self.write_buffer_at(idx, &path)
+        self.write_buffer_at(idx, &path, filesystem::SavePrecondition::Replace)
     }
 
     /// Normalise and write `path` for buffer `idx`.
     ///
     /// Conflict checks belong to the caller: this is the shared tail of an
     /// ordinary save and a Save As that has already resolved its destination.
-    fn write_buffer_at(&mut self, idx: usize, path: &Path) -> bool {
+    fn write_buffer_at(
+        &mut self,
+        idx: usize,
+        path: &Path,
+        precondition: filesystem::SavePrecondition,
+    ) -> bool {
         if self.config.files.trim_trailing_whitespace {
             editing::trim_trailing_whitespace(&mut self.buffers[idx]);
         }
@@ -544,9 +549,25 @@ impl App {
         let encoding = doc.encoding();
         let bom = doc.bom();
 
-        let result = match self.save_failure_stage.take() {
-            Some(stage) => filesystem::save_with_failure(path, &text, eol, encoding, bom, stage),
-            None => filesystem::save(path, &text, eol, encoding, bom),
+        let result = match (self.save_failure_stage.take(), precondition) {
+            (Some(stage), precondition) => filesystem::save_with_failure_precondition(
+                path,
+                &text,
+                eol,
+                encoding,
+                bom,
+                stage,
+                precondition,
+            ),
+            (None, filesystem::SavePrecondition::Replace) => {
+                filesystem::save(path, &text, eol, encoding, bom)
+            }
+            (None, filesystem::SavePrecondition::Absent) => {
+                filesystem::save_new(path, &text, eol, encoding, bom)
+            }
+            (None, filesystem::SavePrecondition::Snapshot(expected)) => {
+                filesystem::save_confirmed(path, &text, eol, encoding, bom, expected)
+            }
         };
         match result {
             Ok(outcome) => {
@@ -605,7 +626,7 @@ impl App {
         }
 
         if path.exists() {
-            let Some(expected) = filesystem::metadata_of(&path) else {
+            let Some(expected) = filesystem::snapshot_of(&path) else {
                 self.abandon_pending_after_failure();
                 self.error(format!(
                     "cannot inspect {}; Save As cancelled",
@@ -624,7 +645,7 @@ impl App {
             return false;
         }
 
-        let saved = self.write_buffer_at(idx, &path);
+        let saved = self.write_buffer_at(idx, &path, filesystem::SavePrecondition::Absent);
         if saved {
             self.adopt_saved_path(idx, &path);
             self.finish_pending_after_save();
@@ -635,7 +656,12 @@ impl App {
     }
 
     /// Finish a confirmed overwrite of an existing Save As destination.
-    fn finish_save_as_overwrite(&mut self, id: usize, path: &Path, expected: (SystemTime, u64)) {
+    fn finish_save_as_overwrite(
+        &mut self,
+        id: usize,
+        path: &Path,
+        expected: filesystem::DestinationSnapshot,
+    ) {
         let Some(idx) = self.buffers.iter().position(|doc| doc.id() == id) else {
             self.abandon_pending_after_failure();
             return;
@@ -645,7 +671,7 @@ impl App {
             self.error(crate::Error::IsDirectory(path.to_path_buf()).user_message());
             return;
         }
-        if filesystem::metadata_of(path) != Some(expected) {
+        if filesystem::snapshot_of(path) != Some(expected) {
             self.abandon_pending_after_failure();
             self.warn(format!(
                 "{} changed on disk after the overwrite was confirmed; Save As cancelled",
@@ -654,7 +680,7 @@ impl App {
             return;
         }
 
-        if self.write_buffer_at(idx, path) {
+        if self.write_buffer_at(idx, path, filesystem::SavePrecondition::Snapshot(expected)) {
             self.adopt_saved_path(idx, path);
             self.finish_pending_after_save();
         } else {

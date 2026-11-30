@@ -13,7 +13,7 @@ pub mod loading;
 pub mod overlays;
 
 use std::path::PathBuf;
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -323,7 +323,7 @@ pub enum ConfirmAction {
     SaveAsOverwrite {
         id: usize,
         path: PathBuf,
-        expected: (SystemTime, u64),
+        expected: crate::filesystem::DestinationSnapshot,
     },
     /// Dismiss a persistent informational/error dialog.
     Dismiss,

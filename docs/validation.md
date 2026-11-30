@@ -5,7 +5,7 @@ task ID below; a task either has a regression test, a passing lock test, or an
 explicit future verification method. Statuses describe **current evidence**, not
 intent.
 
-Last updated: 2026-11-30 (Phase 1 packet 1.4a).
+Last updated: 2026-11-30 (Phase 1 packet 1.4b).
 
 ## Baseline (recorded before any test was added)
 
@@ -42,7 +42,8 @@ the focused tests below were run.
 | Phase 1 packet 1.2a focused gates | `tests/p0_save_flows.rs` 12/12, `p0_save_as` 14/14, `workflow` 25/25, `watch` 8/8, `recovery` 10/10 |
 | Phase 1 packet 1.2b focused gates | `tests/p0_save_flows.rs` 25/25, `p0_save_as` 18/18, `workflow` 25/25, `watch` 8/8, `recovery` 10/10 |
 | Phase 1 packet 1.3 focused gates | library 333/333 (6 Replace All regressions), `features` 24/24, `multi_cursor` 19/19, `search_large` 7/7, `workflow` 25/25 |
-| Phase 1 packet 1.4a focused gates | `p0_atomic_save` 10/10, filesystem unit tests 22/22, `p0_save_as` 18/18, `p0_save_flows` 25/25, `workflow` 25/25, `watch` 8/8, `recovery` 10/10; full `cargo test --all-features` **817 passed, 1 ignored, 0 failed** |
+| Phase 1 packet 1.4a focused gates | `p0_atomic_save` 10/10, filesystem unit tests 22/22, `p0_save_as` 18/18; full suite 817 passed |
+| Phase 1 packet 1.4b focused gates | `p0_atomic_save` 10/10, filesystem unit tests 34/34, `p0_save_as` 20/20, `p0_save_flows` 25/25, `workflow` 25/25, `watch` 8/8, `recovery` 10/10; full `cargo test --all-features` **831 passed, 1 ignored, 0 failed** |
 
 ## Phase checklist
 
@@ -54,7 +55,8 @@ the focused tests below were run.
 | 1.2b | Unnamed Save As and conflict continuation in batch flows | Phase 1 subagent | Complete | `P0-SAVEALL-03`, `P0-QUITALL-06/07/08`; 25 batch + 18 Save As focused tests green | self-reviewed; pending GLM re-review |
 | 1.3 | Replace All capped-rescan behaviour | Phase 1 subagent | Complete | `P0-REPLACE-01/02/03`; 6 focused lib regressions green | self-reviewed; pending GLM review |
 | 1.4a | Atomic-save primitive hardening | Phase 1 subagent | Complete | `P0-ATOMIC-01..04/08..10`; 10 integration + 22 filesystem unit tests, full suite green | self-reviewed; pending GLM review |
-| 1.4b | Save As expect-absent, stronger identity, Windows replace, ownership/ACL/xattr | TBD | Not started | Explicit follow-up tasks below | pending |
+| 1.4b | Save As no-clobber publication + confirmed identity | Phase 1 subagent | Complete | `P0-ATOMIC-11..15`; 34 filesystem + 20 Save As tests, full suite green | self-reviewed; pending GLM review |
+| 1.4c | Windows replace semantics, ownership/ACL/xattr policy | TBD | Not started | Explicit follow-up tasks below | pending |
 | 2+ | Domain audits | TBD | Not started | matrix rows marked Pending audit | pending |
 
 ## P0 findings
@@ -101,8 +103,13 @@ test reaches yet.
 | `P0-ATOMIC-06` | Mixed CRLF/LF is written back mixed or with the wrong convention | **Refuted / Locked** | `atomic_save_normalises_mixed_line_endings_to_the_dominant_one` passed: mixed input rewritten as CRLF (dominant, `mixed_eol=true` on load). | self |
 | `P0-ATOMIC-07` | Existing permissions are not preserved | **Refuted / Locked** | `atomic_save_preserves_existing_permissions` passed (0600 stays 0600) and the existing unit test agrees. | self |
 | `P0-ATOMIC-08` | A failed save leaves `.vibe-tmp` files behind | **Fixed / Locked** | Injecting failure at open/write/flush/chmod/file-sync/rename cleans the temp and leaves the original sentinel; the success path also leaves no temp. Directory-sync failure occurs after rename, so the cleanup hook is asserted **not** to run against the stale temp path and the new target is visible. | self |
-| `P0-ATOMIC-09` | Failure stages cannot be exercised deterministically without root/permissions | **Fixed / Locked** | Production-identical `save_with_ops` with a per-call `SaveOps` implementation drives open, write, flush, chmod, file-sync, rename and dir-sync failures without root, sleeps, global hooks or permission assumptions. The app path exposes a one-shot `inject_save_failure` seam; the Save As confirmed-overwrite test fails at `Write` after confirmation. |
-| `P0-ATOMIC-10` | Legal long target names or absolute dangling links break the primitive | **Fixed / Locked** | Temp names no longer embed the target stem (`<dir>/.vibe-tmp-<pid>-<nanos>`), so a 254-byte legal filename saves. Absolute dangling symlink coverage proves the link survives, the resolved target is written, and no temp remains in either directory. |
+| `P0-ATOMIC-09` | Failure stages cannot be exercised deterministically without root/permissions | **Fixed / Locked** | Production-identical `save_with_ops` with a per-call `SaveOps` implementation drives open, write, flush, chmod, file-sync, rename, dir-sync and hard-link failures without root, sleeps, global hooks or permission assumptions. The app path exposes a one-shot `inject_save_failure` seam; confirmed overwrite fails at `Write`, new publication at `HardLink`. The two workflow `0500` fixtures now use the same seam. |
+| `P0-ATOMIC-10` | Legal long target names or absolute dangling links break the primitive | **Fixed / Locked** | Temp names no longer embed the target stem (`<dir>/.vibe-tmp-<pid>-<nanos>-<counter>`), so a 254-byte legal filename saves. Absolute dangling symlink coverage proves the link survives, the resolved target is written, and no temp remains in either directory. |
+| `P0-ATOMIC-11` | New Save As rewrites a destination created after the initial check | **Fixed / Locked** | `save_new` writes/fsyncs the sibling temp, then publishes with `hard_link(temp,target)`: a competitor wins with `AlreadyExists`, keeps its exact bytes, and the temp is removed. Destination-appeared-before-link and unsupported-hard-link tests pass. |
+| `P0-ATOMIC-12` | Confirmed overwrite misses same-length/inode-recreated destinations | **Fixed / Locked** | `DestinationSnapshot` carries mtime+len and Unix dev/ino/ctime/ctime_nsec. It is captured at confirmation and rechecked at the app accept and again via `SaveOps` immediately before rename; same-length inode replacement and mutation-after-file-sync fail without overwriting. |
+| `P0-ATOMIC-13` | Concurrent linking between initial and final replacement | **Fixed / Mitigated** | Hard-link count is checked before temp creation and again immediately before rename. Forced final `nlink=2` refuses safely. The final check→rename window remains non-atomic and is documented, not claimed eliminated. |
+| `P0-ATOMIC-14` | Workflow save-failure tests still depend on root/permissions | **Fixed / Locked** | Both `tests/workflow.rs` failures now use the one-shot app injection at `Write`; no `0500` permission setup remains in the changed save tests. |
+| `P0-ATOMIC-15` | A published new destination is reported without explaining incomplete finalization/temp cleanup | **Fixed / Locked** | Dedicated tests fail first and second temp removal and dir-sync after publication. Errors say the destination **WAS published**, that finalization did not complete, whether the retry removed the temp, and (when stale) the exact temp path plus "remove it before retrying"; the destination has the new bytes and the buffer is not marked clean. |
 
 ### Evidence classification (atomic save)
 
@@ -119,13 +126,16 @@ Failure-stage semantics:
 | open / write / flush / chmod / file-sync / rename | Error propagated, own temp removed, original target unchanged |
 | directory sync **after rename** | Error propagated, temp is gone and the **new bytes remain visible**; durability is uncertain because the rename may not survive a crash. It is not rolled back and must not be described as “original bytes preserved”. The app layer sees a failed save and keeps the buffer dirty. |
 | hard-linked target | Refusal before temp creation; every link unchanged |
+| new publication: temp unlink fails twice | Destination is published with new bytes; no retry remains; error names the exact stale temp and says to remove it before retrying |
+| new publication: temp unlink fails, retry succeeds | Destination is published; error explains the first failure and that the retry removed the temp (no temp remains) |
+| new publication: directory sync after unlink fails | Destination is published, temp is gone, durability is uncertain; error distinguishes this from a preserved original |
 | symlink cycle / unresolved parent | Error before temp creation; links unchanged |
 
 Unix-only tests (`save_preserves_existing_permissions`, hard links, symlinks,
 mode observer, stage injection) are compiled under `#[cfg(unix)]` and were run
 on **macOS 27.2.1 arm64 only**. They have not been executed on Linux, other
 filesystems, or Windows. Windows replace semantics and ownership/ACL/xattr
-preservation are explicitly packet 1.4b, not claimed here.
+preservation are explicitly packet 1.4c, not claimed here.
 
 ### Focused command evidence
 
@@ -211,6 +221,28 @@ cargo test --all-features
   817 passed; 1 ignored; 0 failed
 ```
 
+```
+# Phase 1 packet 1.4b (after implementation)
+cargo test --test p0_atomic_save --test p0_save_as -- --test-threads=1
+  10 passed; 0 failed   (p0_atomic_save)
+  20 passed; 0 failed   (p0_save_as)
+
+cargo test --lib filesystem::tests -- --test-threads=1
+  34 passed; 0 failed
+
+cargo test --lib -- --test-threads=1
+  354 passed; 0 failed; 0 ignored
+
+cargo test --test p0_save_flows --test workflow --test watch --test recovery -- --test-threads=1
+  25 passed; 0 failed   (p0_save_flows)
+  25 passed; 0 failed   (workflow)
+   8 passed; 0 failed   (watch)
+  10 passed; 0 failed   (recovery)
+
+cargo test --all-features
+  831 passed; 1 ignored; 0 failed
+```
+
 ```text
 # Phase 0 historical results (before packet 1.1)
 # Test names below are the historical ones; hard-link/dangling-symlink tests
@@ -258,7 +290,7 @@ their guarantees. Each row names the intended first verification method.
 | Autopairs | — | `tests/autopair.rs` not audited | Pending audit |
 | Multicursor | — | `tests/multi_cursor.rs` not audited | Pending audit |
 | Search | `P0-REPLACE-01/02/03` | capped/complete boundary, persistent refusal, captures, multiline, multicursor, undo and refreshed search green; existing large-search suite green | P0 populated; 1.3 complete |
-| Files / tabs | `P0-SAVEAS-01..10`, `P0-SAVEALL-01..03`, `P0-QUITALL-01..09`, `P0-ATOMIC-01..04/08/09` | Save As/all/quit flows green; atomic primitive, hard-link refusal, symlink preservation, mode/stage failures green | P0 populated; 1.1-1.4a complete |
+| Files / tabs | `P0-SAVEAS-01..10`, `P0-SAVEALL-01..03`, `P0-QUITALL-01..09`, `P0-ATOMIC-01..15` | Save As/all/quit flows green; atomic primitive, hard-link refusal, symlink preservation, mode/stage failures green | P0 populated; 1.1-1.4b complete |
 | Encodings / EOL | `P0-ATOMIC-05/06/07` | UTF-16 LE BOM + CRLF, mixed CR+LF, permission preservation lock tests; existing unit tests | P0 populated |
 | Recovery | — | `tests/recovery.rs` not audited | Pending audit |
 | Splits / panes | — | `tests/split.rs` not audited | Pending audit |
@@ -276,7 +308,7 @@ their guarantees. Each row names the intended first verification method.
 
 1. **Intentionally red tests.** Phase 0 ended with seven failing tests; packets
    1.1, 1.2a, 1.3 and 1.4a fixed all seven. `cargo test --all-features` is now
-   **817 passed, 1 ignored, 0 failed**.
+   **831 passed, 1 ignored, 0 failed**.
 2. **Replace All seam.** `replace_all_with` uses a private
    `replace_all_with_full_limit` seam so tests can inject a small budget; the
    confirming scan probes `full_limit + 1`, so exactly-at-cap proceeds and
@@ -290,26 +322,27 @@ their guarantees. Each row names the intended first verification method.
    `OpenOptionsExt::mode`: 0600 for a new file and at most the target's mode for
    an existing one. A per-call `after_open` observer verifies the initial mode;
    a checked chmod restores the exact target mode before the final file sync.
-5. **Stage failures (`P0-ATOMIC-04/08/09`) — implemented.** `save_with_ops`
-   propagates open/write/flush/chmod/file-sync/rename/dir-sync errors through a
-   per-call `SaveOps` implementation. Pre-rename failures clean the temp and
-   preserve the original; post-rename dir-sync failure reports an error with new
-   bytes visible and durability uncertain. Ownership/ACL/xattr preservation is
-   packet 1.4b.
-6. **External deletion.** `changed_on_disk` returns false when the file is
-   missing, so saving recreates a deleted file without warning. Not reproduced
-   as a P0 test; candidate for the Files/tabs audit.
+5. **Stage failures (`P0-ATOMIC-04/08/09/11`) — implemented.**
+   `save_with_ops` propagates open/write/flush/chmod/file-sync/rename/
+   hard-link/dir-sync errors through a per-call `SaveOps` implementation.
+   Pre-rename failures clean the temp and preserve the original; post-rename
+   dir-sync failure reports an error with new bytes visible and durability
+   uncertain. Ownership/ACL/xattr preservation is packet 1.4c.
+6. **External deletion — Phase 1.5.** `changed_on_disk` still returns false when
+   the file is missing (`metadata_of` → `None`), so a normal save can recreate a
+   deleted file without warning. Explicitly deferred to Phase 1.5; not changed
+   by 1.4b.
 7. **Save All messaging.** Partial stops now name the blocking buffer and never
    claim success, but the successful summary remains count-only (`Saved N
    buffer(s)`); per-buffer detail is still a later UX refinement.
-8. **Save As residual risks.** Destination-change detection reuses the existing
-   mtime+length machinery; a same-length rewrite within the filesystem's
-   timestamp granularity could still evade it. A destination created after the
-   pre-write existence check has a small TOCTOU window because `filesystem::save`
-   (out of packet scope) overwrites by rename. Untitled Quit All and the ordinary
-   Quit dialog's Save-all branch are now wired through Save As; normal
-   `Ctrl+Q` with `confirm_unsaved=false` still follows its documented discard
-   path. Save-time normalisation runs before the write, so a failed Save As can leave
+8. **Save As residual risks.** New destinations publish with a no-clobber
+   hard link, so a destination appearing after the initial check cannot be
+   replaced. Confirmed overwrite identity includes Unix dev/ino/ctime, but the
+   final check→rename window remains non-atomic: a writer changing the file
+   between that check and rename can still race. Unsupported hard-link
+   publication fails safely. Non-Unix identity falls back to mtime+length.
+   Normal `Replace` saves (not new Save As) retain the ordinary rename gap.
+   Save-time normalisation runs before the write, so a failed Save As can leave
    the buffer's trailing whitespace/final newline normalised while still dirty;
    the on-disk bytes are untouched.
 9. **Batch continuation — 1.2b done.** Quit All and the ordinary Quit dialog's
@@ -318,13 +351,12 @@ their guarantees. Each row names the intended first verification method.
    conflicts are covered. Save All intentionally pauses after naming an unnamed
    buffer and asks for an explicit repeat. Cancelling Save As or a conflict clears
    the pending batch, so a later ordinary Save As cannot quit.
-10. **GLM findings.** (a) Root/permission-dependent Save As and atomic-cleanup
-    tests were replaced: Save As uses a one-shot app save-failure injection at
-    `Write`, and atomic cleanup uses per-call stage injection. (b) A new-destination
-    `expect-absent` precondition and stronger conflict identity (content/identity
-    beyond mtime+length) remain packet 1.4b. (c) Save As now inherits the fixed
-    dangling-symlink behavior from `P0-ATOMIC-03`; an integration test covers the
-    link-preserving save path.
+10. **GLM findings.** (a) Root/permission-dependent Save As and workflow
+    save-failure tests now use the one-shot app injection (`Write`/`HardLink`);
+    atomic cleanup uses per-call stage injection. (b) New-destination
+    `expect-absent` publication and stronger confirmed identity are implemented
+    in 1.4b. (c) Save As inherits the fixed dangling-symlink behavior; both
+    primitive and real-App dangling-link tests cover the link-preserving path.
 11. **Multi-process recovery.** The recovery snapshot uses one fixed file per
     data directory. A failed/cancelled batch no longer reaches shutdown, so its
     own snapshot is retained (`P0-QUITALL-05`), but two processes sharing a data
@@ -333,11 +365,11 @@ their guarantees. Each row names the intended first verification method.
 12. **Ordinary Quit with `confirm_unsaved=false`.** A normal `Ctrl+Q` may still
     discard without the prompt, as documented. Quit All does not: it always
     saves and never exits dirty.
-13. **Packet 1.4b tasks (explicitly not claimed here).** Save As
-    expect-absent/precondition and stronger conflict identity; Windows replace
-    semantics; ownership/group/ACL/xattr preservation and metadata policy; any
-    platform-specific directory-sync guarantees. Current 1.4a guarantees are
-    Unix/macOS-tested, with Windows left to 1.4b.
+13. **Packet 1.4c tasks (explicitly not claimed here).** Windows replace
+    semantics and any platform-specific directory-sync guarantees; ownership/
+    group/ACL/xattr preservation and metadata policy. Current 1.4b guarantees
+    are Unix/macOS-tested; non-Unix confirmed identity is the documented
+    mtime+length fallback.
 
 ## Recommended Phase 1 packets
 
@@ -361,9 +393,12 @@ Bounded, independently reviewable, each starting from the red tests:
 4. **Atomic-save primitive — 1.4a done.** Safe initial temp mode, checked mode
    restore, hard-link refusal, dangling-symlink preservation, propagated stage
    failures and deterministic injection. Targets `P0-ATOMIC-01..04/08/09`.
-4b. **Atomic-save follow-ups (1.4b).** Save As expect-absent/destination
-   precondition, stronger conflict identity, Windows replace semantics,
-   ownership/ACL/xattr policy.
+4b. **Save As publication/identity — 1.4b done.** No-clobber hard-link
+   publication for new destinations; `DestinationSnapshot` (mtime+len plus Unix
+   dev/ino/ctime) captured and rechecked at app accept and immediately before
+   rename; final hard-link count recheck. Targets `P0-ATOMIC-11/12/13/14`.
+4c. **Atomic-save follow-ups (1.4c).** Windows replace semantics,
+   ownership/ACL/xattr policy and any platform-specific directory-sync design.
 5. **Matrix expansion.** Audit one domain at a time against the domain matrix,
    replacing "Pending audit" with task IDs and evidence.
 
@@ -456,3 +491,24 @@ No dependency was changed; no commit, tag, push or publish was performed.
 `filesystem.rs` changed only for packet 1.4a. Replace All, Save/Quit state
 machines, recovery internals, atomic tests beyond the listed files and site code
 were not otherwise modified. Full `cargo test --all-features` is green.
+
+Phase 1 packet 1.4b (no-clobber publication + identity):
+
+- `src/filesystem.rs` — `DestinationSnapshot` (mtime+len plus Unix
+  dev/ino/ctime/ctime_nsec); `SavePrecondition::{Replace,Absent,Snapshot}`;
+  `save_new` hard-link publication with separate published/temp-exists state;
+  explicit post-publication/cleanup failure messages; `save_confirmed` final
+  identity and hard-link recheck through `SaveOps`; bounded temp names with a
+  process-local counter and NAME_MAX rationale.
+- `src/app/files.rs` / `src/app/mod.rs` — new Save As uses `save_new`, confirmed
+  overwrite captures/passes the snapshot, one-shot `HardLink` failure injection.
+- `src/ui/mod.rs` — `SaveAsOverwrite.expected` is a `DestinationSnapshot`.
+- `tests/p0_atomic_save.rs` / filesystem unit tests — destination-appeared,
+  hard-link failure/cleanup, successful new publication, inode recreation,
+  late identity mutation, final `nlink=2`, dangling-link publication, and
+  remove-failure-twice/retry-success/post-publication-dir-sync finalization.
+- `tests/p0_save_as.rs` / `tests/workflow.rs` — real-App new-publication
+  conflict and root-free failure injection; two remaining `0500` fixtures
+  replaced.
+
+No dependency was changed; no commit, tag, push or publish was performed.

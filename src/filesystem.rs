@@ -27,6 +27,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use crate::error::{Error, Result};
@@ -319,6 +320,75 @@ pub struct SaveOutcome {
     pub bytes_written: u64,
 }
 
+/// Identity of a destination captured before a Save As confirmation.
+///
+/// Unix includes device/inode/ctime so a same-length write or an inode
+/// replacement is detected even where mtime granularity is coarse. Other
+/// platforms retain the portable mtime+length fallback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DestinationSnapshot {
+    pub mtime: Option<SystemTime>,
+    pub len: u64,
+    #[cfg(unix)]
+    pub dev: u64,
+    #[cfg(unix)]
+    pub ino: u64,
+    #[cfg(unix)]
+    pub ctime: i64,
+    #[cfg(unix)]
+    pub ctime_nsec: i64,
+}
+
+impl DestinationSnapshot {
+    fn from_metadata(meta: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Self {
+                mtime: meta.modified().ok(),
+                len: meta.len(),
+                dev: meta.dev(),
+                ino: meta.ino(),
+                ctime: meta.ctime(),
+                ctime_nsec: meta.ctime_nsec(),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            Self {
+                mtime: meta.modified().ok(),
+                len: meta.len(),
+            }
+        }
+    }
+}
+
+/// Capture a destination's identity, or `None` when it does not exist.
+pub fn snapshot_of(path: &Path) -> Option<DestinationSnapshot> {
+    fs::metadata(path)
+        .ok()
+        .map(|meta| DestinationSnapshot::from_metadata(&meta))
+}
+
+fn snapshot_result(path: &Path) -> io::Result<Option<DestinationSnapshot>> {
+    match fs::metadata(path) {
+        Ok(meta) => Ok(Some(DestinationSnapshot::from_metadata(&meta))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// How a save is allowed to publish its temp file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SavePrecondition {
+    /// Ordinary replacement (or creation when no target exists).
+    Replace,
+    /// The target must still be absent; publish with a no-clobber hard link.
+    Absent,
+    /// The target must still have exactly this identity.
+    Snapshot(DestinationSnapshot),
+}
+
 /// A save stage that an integration test can fail once through the real app.
 ///
 /// This is a narrow fault-injection seam, not a user-facing mode: production
@@ -333,6 +403,7 @@ pub enum SaveFailureStage {
     FileSync,
     Rename,
     DirSync,
+    HardLink,
 }
 
 #[doc(hidden)]
@@ -344,7 +415,36 @@ pub fn save_with_failure(
     bom: bool,
     stage: SaveFailureStage,
 ) -> Result<SaveOutcome> {
-    save_with_ops(path, text, eol, encoding, bom, &FailingSaveOps(stage))
+    save_with_precondition_and_ops(
+        path,
+        text,
+        eol,
+        encoding,
+        bom,
+        SavePrecondition::Replace,
+        &FailingSaveOps(stage),
+    )
+}
+
+#[doc(hidden)]
+pub(crate) fn save_with_failure_precondition(
+    path: &Path,
+    text: &str,
+    eol: Eol,
+    encoding: Encoding,
+    bom: bool,
+    stage: SaveFailureStage,
+    precondition: SavePrecondition,
+) -> Result<SaveOutcome> {
+    save_with_precondition_and_ops(
+        path,
+        text,
+        eol,
+        encoding,
+        bom,
+        precondition,
+        &FailingSaveOps(stage),
+    )
 }
 
 /// Atomically write `text` to `path`.
@@ -356,6 +456,45 @@ pub fn save(
     bom: bool,
 ) -> Result<SaveOutcome> {
     save_with_ops(path, text, eol, encoding, bom, &RealSaveOps)
+}
+
+/// Write a destination that must still be absent (new Save As).
+pub(crate) fn save_new(
+    path: &Path,
+    text: &str,
+    eol: Eol,
+    encoding: Encoding,
+    bom: bool,
+) -> Result<SaveOutcome> {
+    save_with_precondition_and_ops(
+        path,
+        text,
+        eol,
+        encoding,
+        bom,
+        SavePrecondition::Absent,
+        &RealSaveOps,
+    )
+}
+
+/// Replace a destination only when its captured identity still matches.
+pub(crate) fn save_confirmed(
+    path: &Path,
+    text: &str,
+    eol: Eol,
+    encoding: Encoding,
+    bom: bool,
+    expected: DestinationSnapshot,
+) -> Result<SaveOutcome> {
+    save_with_precondition_and_ops(
+        path,
+        text,
+        eol,
+        encoding,
+        bom,
+        SavePrecondition::Snapshot(expected),
+        &RealSaveOps,
+    )
 }
 
 /// The filesystem operations an atomic save performs.
@@ -377,6 +516,15 @@ trait SaveOps {
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
     fn sync_dir(&self, dir: &Path) -> io::Result<()>;
     fn remove_temp(&self, path: &Path) -> io::Result<()>;
+    fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+        fs::hard_link(from, to)
+    }
+    fn snapshot(&self, path: &Path) -> io::Result<Option<DestinationSnapshot>> {
+        snapshot_result(path)
+    }
+    fn link_count(&self, path: &Path) -> io::Result<u64> {
+        link_count(path)
+    }
 }
 
 struct FailingSaveOps(SaveFailureStage);
@@ -433,6 +581,16 @@ impl SaveOps for FailingSaveOps {
 
     fn remove_temp(&self, path: &Path) -> io::Result<()> {
         RealSaveOps.remove_temp(path)
+    }
+
+    fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+        if self.0 == SaveFailureStage::HardLink {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "injected competing destination at publication",
+            ));
+        }
+        RealSaveOps.hard_link(from, to)
     }
 }
 
@@ -506,6 +664,26 @@ fn save_with_ops(
     bom: bool,
     ops: &dyn SaveOps,
 ) -> Result<SaveOutcome> {
+    save_with_precondition_and_ops(
+        path,
+        text,
+        eol,
+        encoding,
+        bom,
+        SavePrecondition::Replace,
+        ops,
+    )
+}
+
+fn save_with_precondition_and_ops(
+    path: &Path,
+    text: &str,
+    eol: Eol,
+    encoding: Encoding,
+    bom: bool,
+    precondition: SavePrecondition,
+    ops: &dyn SaveOps,
+) -> Result<SaveOutcome> {
     let target = resolve_save_target(path)?;
     let metadata = match fs::metadata(&target) {
         Ok(meta) => Some(meta),
@@ -522,19 +700,20 @@ fn save_with_ops(
             use std::os::unix::fs::MetadataExt;
             let links = meta.nlink();
             if links > 1 {
-                return Err(Error::save(
-                    path,
-                    io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        format!(
-                            "file has {links} hard links; an atomic save would break the \
-                             other links. Save under a new name or remove the extra links \
-                             first."
-                        ),
-                    ),
-                ));
+                return Err(Error::save(path, hard_link_refusal(&target, links)));
             }
         }
+    }
+
+    let initial_snapshot = metadata.as_ref().map(DestinationSnapshot::from_metadata);
+    match precondition {
+        SavePrecondition::Absent if metadata.is_some() => {
+            return Err(Error::save(path, destination_exists_error(&target)));
+        }
+        SavePrecondition::Snapshot(expected) if initial_snapshot != Some(expected) => {
+            return Err(Error::save(path, destination_changed_error(&target)));
+        }
+        _ => {}
     }
 
     let dir = target
@@ -544,13 +723,14 @@ fn save_with_ops(
         .unwrap_or_else(|| PathBuf::from("."));
 
     let bytes = encode(text, eol, encoding, bom);
-    // The target stem is deliberately not embedded: a legal NAME_MAX filename
-    // plus a suffix would be unsavable. The pid + nanosecond suffix keeps the
-    // sibling name unique, and create_new prevents collisions.
+    // Deliberately no target stem: a legal NAME_MAX target plus a suffix would
+    // be unsavable. pid + nanosecond + process-local counter keeps the sibling
+    // name unique, and create_new prevents collisions.
     let tmp_path = dir.join(format!(
-        ".vibe-tmp-{}-{}",
+        ".vibe-tmp-{}-{}-{}",
         std::process::id(),
-        unique_suffix()
+        unique_suffix(),
+        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
 
     #[cfg(unix)]
@@ -566,11 +746,11 @@ fn save_with_ops(
     #[cfg(not(unix))]
     let initial_mode: Option<u32> = None;
 
-    let mut created = false;
-    let mut renamed = false;
+    let mut temp_exists = false;
+    let mut published = false;
     let result = (|| -> io::Result<()> {
         let mut file = ops.open_temp(&tmp_path, initial_mode)?;
-        created = true;
+        temp_exists = true;
         ops.after_open(&tmp_path);
         ops.write_all(&mut file, &bytes)?;
         ops.flush(&mut file)?;
@@ -586,16 +766,104 @@ fn save_with_ops(
 
         ops.sync_file(&file)?;
         drop(file);
-        ops.rename(&tmp_path, &target)?;
-        renamed = true;
-        ops.sync_dir(&dir)?;
+
+        match precondition {
+            SavePrecondition::Absent => {
+                // hard_link is the no-clobber publication: it fails with
+                // AlreadyExists if a competing destination appeared.
+                ops.hard_link(&tmp_path, &target).map_err(|e| {
+                    if e.kind() == io::ErrorKind::AlreadyExists {
+                        destination_exists_error(&target)
+                    } else {
+                        io::Error::new(
+                            e.kind(),
+                            format!(
+                                "cannot publish a new file without replacing an existing \
+                                 destination: {e}"
+                            ),
+                        )
+                    }
+                })?;
+                published = true;
+
+                match ops.remove_temp(&tmp_path) {
+                    Ok(()) => temp_exists = false,
+                    Err(first) => match ops.remove_temp(&tmp_path) {
+                        Ok(()) => {
+                            temp_exists = false;
+                            return Err(io::Error::new(
+                                first.kind(),
+                                format!(
+                                    "destination {} WAS published with the new bytes, but \
+                                     finalization did not complete: the temporary file could \
+                                     not be removed on the first attempt and the cleanup retry \
+                                     succeeded. No temporary file remains. The save is not \
+                                     complete and the buffer was not marked clean. ({first})",
+                                    target.display()
+                                ),
+                            ));
+                        }
+                        Err(retry) => {
+                            temp_exists = true;
+                            return Err(io::Error::new(
+                                retry.kind(),
+                                format!(
+                                    "destination {} WAS published with the new bytes, but \
+                                     finalization did not complete: removing the temporary file \
+                                     failed twice. Temporary file {} remains; remove it before \
+                                     retrying. The save is not complete and the buffer was not \
+                                     marked clean. ({first}; retry: {retry})",
+                                    target.display(),
+                                    tmp_path.display()
+                                ),
+                            ));
+                        }
+                    },
+                }
+            }
+            SavePrecondition::Replace | SavePrecondition::Snapshot(_) => {
+                // Final identity checks happen immediately before rename. The
+                // check-to-rename gap remains non-atomic and is documented.
+                if let SavePrecondition::Snapshot(expected) = precondition {
+                    if ops.snapshot(&target)? != Some(expected) {
+                        return Err(destination_changed_error(&target));
+                    }
+                }
+                if metadata.is_some() {
+                    let links = ops.link_count(&target)?;
+                    if links > 1 {
+                        return Err(hard_link_refusal(&target, links));
+                    }
+                }
+                ops.rename(&tmp_path, &target)?;
+                temp_exists = false;
+            }
+        }
+
+        if published {
+            ops.sync_dir(&dir).map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!(
+                        "destination {} WAS published with the new bytes, but finalization \
+                         did not complete: directory sync failed after publication and the \
+                         temporary file had already been removed (no temp remains). \
+                         Durability is uncertain; the save is not complete and the buffer \
+                         was not marked clean. ({e})",
+                        target.display()
+                    ),
+                )
+            })?;
+        } else {
+            ops.sync_dir(&dir)?;
+        }
         Ok(())
     })();
 
     if let Err(e) = result {
-        // After a successful rename the temp path is stale: never delete a file
-        // that may have reused that name. Only pre-rename failures own it.
-        if created && !renamed {
+        // Only remove a temp that still exists. After rename it is stale; after
+        // removal it is gone. Never touch the published/competing destination.
+        if temp_exists && !published {
             let _ = ops.remove_temp(&tmp_path);
         }
         return Err(Error::save(path, e));
@@ -604,6 +872,50 @@ fn save_with_ops(
     Ok(SaveOutcome {
         bytes_written: bytes.len() as u64,
     })
+}
+
+fn destination_exists_error(path: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!(
+            "destination {} already exists; not overwritten",
+            path.display()
+        ),
+    )
+}
+
+fn destination_changed_error(path: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!(
+            "destination {} changed on disk; not overwritten",
+            path.display()
+        ),
+    )
+}
+
+fn hard_link_refusal(path: &Path, links: u64) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!(
+            "file {} has {links} hard links; an atomic save would break the other links. \
+             Save under a new name or remove the extra links first.",
+            path.display()
+        ),
+    )
+}
+
+fn link_count(path: &Path) -> io::Result<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(fs::metadata(path)?.nlink())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(1)
+    }
 }
 
 /// Resolve the final target of `path` without silently falling back when a
@@ -667,6 +979,8 @@ fn resolve_save_target(path: &Path) -> Result<PathBuf> {
         ),
     ))
 }
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn unique_suffix() -> u128 {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -907,6 +1221,12 @@ mod tests {
         fail: Option<FailingStage>,
         observed_mode: std::cell::Cell<Option<u32>>,
         removed: std::cell::Cell<u32>,
+        race_link: Option<PathBuf>,
+        hard_link_error: Option<io::ErrorKind>,
+        mutate_on_sync: Option<PathBuf>,
+        snapshot_override: Option<Option<DestinationSnapshot>>,
+        link_count_override: Option<u64>,
+        remove_fail_times: std::cell::Cell<u32>,
     }
 
     #[cfg(unix)]
@@ -916,6 +1236,12 @@ mod tests {
                 fail: None,
                 observed_mode: std::cell::Cell::new(None),
                 removed: std::cell::Cell::new(0),
+                race_link: None,
+                hard_link_error: None,
+                mutate_on_sync: None,
+                snapshot_override: None,
+                link_count_override: None,
+                remove_fail_times: std::cell::Cell::new(0),
             }
         }
 
@@ -924,6 +1250,12 @@ mod tests {
                 fail: Some(stage),
                 observed_mode: std::cell::Cell::new(None),
                 removed: std::cell::Cell::new(0),
+                race_link: None,
+                hard_link_error: None,
+                mutate_on_sync: None,
+                snapshot_override: None,
+                link_count_override: None,
+                remove_fail_times: std::cell::Cell::new(0),
             }
         }
 
@@ -974,6 +1306,9 @@ mod tests {
             if self.fail == Some(FailingStage::FileSync) {
                 return Err(Self::injected(FailingStage::FileSync));
             }
+            if let Some(path) = &self.mutate_on_sync {
+                fs::write(path, b"competitor\n")?;
+            }
             RealSaveOps.sync_file(file)
         }
 
@@ -993,7 +1328,36 @@ mod tests {
 
         fn remove_temp(&self, path: &Path) -> io::Result<()> {
             self.removed.set(self.removed.get() + 1);
+            let remaining = self.remove_fail_times.get();
+            if remaining > 0 {
+                self.remove_fail_times.set(remaining - 1);
+                return Err(io::Error::other("injected temp removal failure"));
+            }
             RealSaveOps.remove_temp(path)
+        }
+
+        fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+            if let Some(kind) = self.hard_link_error {
+                return Err(io::Error::new(kind, "injected hard-link failure"));
+            }
+            if let Some(path) = &self.race_link {
+                fs::write(path, b"competitor\n")?;
+            }
+            RealSaveOps.hard_link(from, to)
+        }
+
+        fn snapshot(&self, path: &Path) -> io::Result<Option<DestinationSnapshot>> {
+            if let Some(snapshot) = self.snapshot_override {
+                return Ok(snapshot);
+            }
+            RealSaveOps.snapshot(path)
+        }
+
+        fn link_count(&self, path: &Path) -> io::Result<u64> {
+            if let Some(count) = self.link_count_override {
+                return Ok(count);
+            }
+            RealSaveOps.link_count(path)
         }
     }
 
@@ -1133,6 +1497,306 @@ mod tests {
             0,
             "new file is not group/other readable"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_new_publishes_an_absent_target_and_cleans_the_temp() {
+        let dir = tmp();
+        let path = dir.path().join("new.txt");
+        save_new(&path, "new\n", Eol::Lf, Encoding::Utf8, false).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new\n");
+        let temps: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.contains("vibe-tmp"))
+            .collect();
+        assert!(temps.is_empty(), "no temp after hard-link publication");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_new_refuses_a_destination_created_before_publication() {
+        let dir = tmp();
+        let path = dir.path().join("raced.txt");
+        let mut ops = ScriptedOps::ok();
+        ops.race_link = Some(path.clone());
+        let err = save_with_precondition_and_ops(
+            &path,
+            "new\n",
+            Eol::Lf,
+            Encoding::Utf8,
+            false,
+            SavePrecondition::Absent,
+            &ops,
+        )
+        .expect_err("the competing destination must win");
+        assert!(err.user_message().contains("already exists"), "{err}");
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "competitor\n",
+            "the competing bytes are unchanged"
+        );
+        assert_eq!(ops.removed.get(), 1, "the temp is cleaned");
+        let temps: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.contains("vibe-tmp"))
+            .collect();
+        assert!(temps.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_new_unsupported_publication_fails_safely() {
+        let dir = tmp();
+        let path = dir.path().join("unsupported.txt");
+        let mut ops = ScriptedOps::ok();
+        ops.hard_link_error = Some(io::ErrorKind::Unsupported);
+        let err = save_with_precondition_and_ops(
+            &path,
+            "new\n",
+            Eol::Lf,
+            Encoding::Utf8,
+            false,
+            SavePrecondition::Absent,
+            &ops,
+        )
+        .expect_err("unsupported hard-link publication must fail");
+        assert!(err.user_message().contains("cannot"), "{err}");
+        assert!(!path.exists(), "no destination is created");
+        assert_eq!(ops.removed.get(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_publication_remove_failure_twice_reports_published_stale_temp() {
+        let dir = tmp();
+        let path = dir.path().join("published.txt");
+        let mut ops = ScriptedOps::ok();
+        ops.remove_fail_times = std::cell::Cell::new(2);
+
+        let err = save_with_precondition_and_ops(
+            &path,
+            "new\n",
+            Eol::Lf,
+            Encoding::Utf8,
+            false,
+            SavePrecondition::Absent,
+            &ops,
+        )
+        .expect_err("both temp removals fail");
+
+        let message = err.user_message();
+        assert!(message.contains("WAS published"), "{message}");
+        assert!(
+            message.contains("finalization did not complete"),
+            "{message}"
+        );
+        assert!(message.contains("failed twice"), "{message}");
+        assert!(message.contains("remove it before retrying"), "{message}");
+        assert!(message.contains("buffer was not marked clean"), "{message}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new\n");
+        let temps: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .map(|n| n.to_string_lossy().contains("vibe-tmp"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        assert_eq!(temps.len(), 1, "the stale temp remains");
+        assert!(
+            message.contains(&temps[0].display().to_string()),
+            "the error names the exact temp: {message}"
+        );
+        assert_eq!(ops.removed.get(), 2, "no third cleanup attempt");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_publication_remove_failure_then_retry_reports_successful_cleanup() {
+        let dir = tmp();
+        let path = dir.path().join("published.txt");
+        let mut ops = ScriptedOps::ok();
+        ops.remove_fail_times = std::cell::Cell::new(1);
+
+        let err = save_with_precondition_and_ops(
+            &path,
+            "new\n",
+            Eol::Lf,
+            Encoding::Utf8,
+            false,
+            SavePrecondition::Absent,
+            &ops,
+        )
+        .expect_err("the first removal fails");
+
+        let message = err.user_message();
+        assert!(message.contains("WAS published"), "{message}");
+        assert!(message.contains("cleanup retry succeeded"), "{message}");
+        assert!(message.contains("No temporary file remains"), "{message}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new\n");
+        let temps: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.contains("vibe-tmp"))
+            .collect();
+        assert!(temps.is_empty(), "the retry removed the temp");
+        assert_eq!(ops.removed.get(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_publication_dir_sync_failure_reports_published_no_temp() {
+        let dir = tmp();
+        let path = dir.path().join("published.txt");
+        let ops = ScriptedOps::failing(FailingStage::DirSync);
+
+        let err = save_with_precondition_and_ops(
+            &path,
+            "new\n",
+            Eol::Lf,
+            Encoding::Utf8,
+            false,
+            SavePrecondition::Absent,
+            &ops,
+        )
+        .expect_err("directory sync fails after publication");
+
+        let message = err.user_message();
+        assert!(message.contains("WAS published"), "{message}");
+        assert!(message.contains("directory sync failed"), "{message}");
+        assert!(message.contains("no temp remains"), "{message}");
+        assert!(message.contains("Durability is uncertain"), "{message}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new\n");
+        let temps: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.contains("vibe-tmp"))
+            .collect();
+        assert!(temps.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_new_refuses_an_existing_initial_destination() {
+        let dir = tmp();
+        let path = dir.path().join("taken.txt");
+        fs::write(&path, b"old\n").unwrap();
+        let err = save_new(&path, "new\n", Eol::Lf, Encoding::Utf8, false).unwrap_err();
+        assert!(err.user_message().contains("already exists"), "{err}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "old\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_new_follows_a_dangling_symlink_without_replacing_the_link() {
+        let dir = tmp();
+        let target = dir.path().join("target.txt");
+        let link = dir.path().join("link.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        save_new(&link, "new\n", Eol::Lf, Encoding::Utf8, false).unwrap();
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_confirmed_rejects_inode_replacement_with_the_same_length() {
+        let dir = tmp();
+        let path = dir.path().join("file.txt");
+        fs::write(&path, b"aaaa\n").unwrap();
+        let expected = snapshot_of(&path).expect("snapshot");
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, b"bbbb\n").unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().len(), expected.len);
+
+        let err = save_confirmed(&path, "new\n", Eol::Lf, Encoding::Utf8, false, expected)
+            .expect_err("a new inode is not the confirmed destination");
+        assert!(err.user_message().contains("changed on disk"), "{err}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "bbbb\n");
+        let temps: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.contains("vibe-tmp"))
+            .collect();
+        assert!(
+            temps.is_empty(),
+            "the initial check refuses before temp creation"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_confirmed_rechecks_identity_immediately_before_rename() {
+        let dir = tmp();
+        let path = dir.path().join("file.txt");
+        fs::write(&path, b"old\n").unwrap();
+        let expected = snapshot_of(&path).expect("snapshot");
+        let mut ops = ScriptedOps::ok();
+        ops.mutate_on_sync = Some(path.clone());
+
+        let err = save_with_precondition_and_ops(
+            &path,
+            "new\n",
+            Eol::Lf,
+            Encoding::Utf8,
+            false,
+            SavePrecondition::Snapshot(expected),
+            &ops,
+        )
+        .expect_err("a late identity change must stop the rename");
+        assert!(err.user_message().contains("changed on disk"), "{err}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "competitor\n");
+        assert_eq!(ops.removed.get(), 1, "temp cleaned before rename");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_confirmed_rechecks_hard_links_immediately_before_rename() {
+        let dir = tmp();
+        let path = dir.path().join("file.txt");
+        fs::write(&path, b"old\n").unwrap();
+        let expected = snapshot_of(&path).expect("snapshot");
+        let mut ops = ScriptedOps::ok();
+        ops.snapshot_override = Some(Some(expected));
+        ops.link_count_override = Some(2);
+
+        let err = save_with_precondition_and_ops(
+            &path,
+            "new\n",
+            Eol::Lf,
+            Encoding::Utf8,
+            false,
+            SavePrecondition::Snapshot(expected),
+            &ops,
+        )
+        .expect_err("a concurrent hard link must block replacement");
+        assert!(err.user_message().contains("hard links"), "{err}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "old\n");
+        assert_eq!(ops.removed.get(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_confirmed_replaces_a_matching_snapshot() {
+        let dir = tmp();
+        let path = dir.path().join("file.txt");
+        fs::write(&path, b"old\n").unwrap();
+        let expected = snapshot_of(&path).expect("snapshot");
+        save_confirmed(&path, "new\n", Eol::Lf, Encoding::Utf8, false, expected).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new\n");
     }
 
     #[test]
