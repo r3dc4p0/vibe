@@ -5,7 +5,7 @@ task ID below; a task either has a regression test, a passing lock test, or an
 explicit future verification method. Statuses describe **current evidence**, not
 intent.
 
-Last updated: 2026-11-30 (Phase 1 packet 1.5).
+Last updated: 2026-11-30 (Phase 2 packet 2.1a).
 
 ## Baseline (recorded before any test was added)
 
@@ -46,6 +46,7 @@ the focused tests below were run.
 | Phase 1 packet 1.4b focused gates | `p0_atomic_save` 10/10, filesystem unit tests 34/34, `p0_save_as` 20/20, `p0_save_flows` 25/25, `workflow` 25/25, `watch` 8/8, `recovery` 10/10; full `cargo test --all-features` **831 passed, 1 ignored, 0 failed** |
 | Phase 1 packet 1.4c focused gates | `p0_atomic_save` 13/13, filesystem unit tests 37/37, `p0_save_as` 20/20, full `cargo test --all-features` **837 passed, 1 ignored, 0 failed** |
 | Phase 1 packet 1.5 focused gates | `external_conflict` 15/15, filesystem unit tests 39/39, `p0_save_flows` 25/25, `p0_save_as` 20/20, `workflow` 25/25; full `cargo test --all-features` **854 passed, 1 ignored, 0 failed** |
+| Phase 2 packet 2.1a focused gates | `recovery_isolation` 28/28, legacy `recovery` 10/10, `recovery::*` unit tests 27/27 (v2 codecs/fs 17, legacy v1 7, App policy 3); packet-file rustfmt check clean; strict clippy `--all-targets --all-features -- -D warnings` clean |
 | Phase 1 overall gate | **Passed GLM independent review**: no known silent overwrite, force-write conflict, partial replacement or failed-save corruption in reviewed paths. macOS runtime evidence; Windows/non-Unix identity and replacement limits remain explicitly unverified until Phase 7 |
 
 ## Phase checklist
@@ -61,6 +62,7 @@ the focused tests below were run.
 | 1.4b | Save As no-clobber publication + confirmed identity | DeepSeek | Complete | `P0-ATOMIC-11..15`; race and failure-injection gates green | **GLM passed** after published-state diagnostics fix |
 | 1.4c | Ownership/ACL/xattr policy + Windows semantic checks | DeepSeek | Complete on macOS | `P0-ATOMIC-16/17/18`; metadata and unsafe-wrapper review green | **GLM passed**; Linux/Windows runtime remains Phase 7 |
 | 1.5 | External deletion/change compare, reload and save choices | DeepSeek + Kimi integration | Complete on macOS | `P0-EXTERNAL-01..06`; 15 focused tests and 854-test suite green | **GLM passed overall Phase 1** after single-capture and compare-baseline fixes |
+| 2.1a | Versioned per-process recovery storage, App policy unchanged | DeepSeek | Complete on macOS (storage only) | `tests/recovery_isolation.rs` 28/28; legacy `tests/recovery.rs` 10/10; format/fs unit tests 27/27; consume identity/refusal tests; isolated child-process orphan test; fmt and strict clippy clean | **GLM passed storage gate**; App integration remains 2.1b |
 | 2+ | Domain audits | TBD | Not started | matrix rows marked Pending audit | pending |
 
 ## P0 findings
@@ -452,6 +454,23 @@ their guarantees. Each row names the intended first verification method.
     very large file can block the UI and costs one extra copy; async comparison is
     Phase 3 work. The snapshot is point-in-time and never auto-refreshes while the
     comparison is open.
+15. **Phase 2.1a storage-only recovery.** `recovery::v2` exists and is tested,
+    but the App still uses the v1 snapshot; wiring, async latest-wins publication
+    and startup adoption are later packets. Unix `flock` is the liveness authority.
+    Non-Unix session creation/discovery/consume returns `Unsupported` explicitly
+    rather than classifying by PID. The Windows `MoveFileExW` replacement path and
+    directory-durability semantics are source-reviewed but not runtime-tested on
+    this macOS host; Windows runtime remains Phase 7. A session directory whose
+    `lock` file is absent is reported as `MissingLock` and left alone, because
+    without an authoritative lock it cannot be proven orphaned.
+    `Root::consume_orphan` rechecks the lock and manifest identity before removing;
+    publish replacements before consuming, so a crash can duplicate adoption but
+    cannot lose published records. Partial removal reuses the failure collector
+    and is returned as an error; the existing injection harness covers atomic
+    rename failures, not removal failures, so that branch is source-reviewed but
+    not injected. The child-process test runs the recovery test binary itself with
+    an env-gated helper and a temp root, not the full suite and not the real
+    profile.
 
 ## Recommended Phase 1 packets
 

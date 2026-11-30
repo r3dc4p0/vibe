@@ -549,6 +549,73 @@ dropping it. The format is length-prefixed (`flags line col mtime len path_len
 text_len`, then the bytes) so a path with a tab or a newline cannot be misread,
 and a truncated file yields the records that were complete.
 
+#### Recovery v2: isolated per-process storage
+
+That v1 snapshot is one file per data directory, so two live editors overwrite
+each other and nothing can say which one still owns the file. Phase 2 adds a v2
+store *alongside* the legacy codec; the App still uses v1 until a later packet
+integrates them.
+
+The v2 root is private (`0700`) and contains one directory per session, a
+`.quarantine` namespace, and nothing shared. The App integration packet should
+use a distinct directory such as `<data-dir>/recovery-v2`, leaving the legacy
+`<data-dir>/recovery/recovery` file untouched:
+
+```text
+<root>/
+  .quarantine/<unique>/payload
+  s-<pid>-<time>-<counter>/
+    lock
+    manifest
+    records/<16-hex-buffer-id>.rec
+```
+
+- **Session identity.** The directory name is generated from the process id, the
+  current time and an atomic counter, and created exclusively. Names are
+  validated as ASCII alphanumerics and `-`/`_` on discovery, so `.`, `..`,
+  separators and control bytes cannot become paths.
+- **Liveness is the lock.** The session holds an exclusive non-blocking `flock`
+  on `lock` for its whole life. The lock file is created under a unique temp
+  name, locked, then renamed into place, so a visible `lock` is already held.
+  Discovery tries the lock: busy means active and is skipped without touching or
+  reporting it; acquirable means orphan. Heartbeats and PIDs are informational
+  only and never classify liveness. Non-Unix discovery returns an explicit
+  `Unsupported` error rather than falling back to PID checks.
+- **Records are independent.** `manifest` carries schema, session id, creation
+  time, process id and heartbeat. Each record file carries its own magic,
+  schema version, checksum, buffer identity, generation, original path, dirty
+  state, cursor, disk mtime/length baseline, encoding, EOL, BOM and text. The
+  manifest never lists records, so an old manifest plus a newly published record
+  decodes. V2 has no 8 MiB exclusion.
+- **Replacement is atomic.** Every manifest and record is written to a unique
+  same-directory temp (`0600`), flushed, fsynced, renamed, then the directory is
+  synced. A failed replacement leaves the previous valid file. Directory-sync
+  failures are reported even after the rename.
+- **Discovery reports, then quarantines.** Invalid orphan manifests, records,
+  unknown schema versions and leftover record temps in the writer's exact
+  `.<16-hex>.rec.tmp-*` shape become structured `Issue`s. Invalid data is renamed
+  into a fresh `.quarantine` directory, never deleted in place; valid sessions and
+  valid records in the same session survive. A session that cannot be locked is
+  never quarantined or consumed.
+- **Consumption is explicit and identity-checked.** `Root::consume_orphan`
+  reacquires the named lock non-blockingly. `Busy` means a live process still
+  owns the namespace and nothing is removed; `Vanished` means it is already
+  gone. Otherwise the manifest is re-read and must name the same session and
+  carry exactly the same creation time; a mismatch, corruption or lock that
+  disappeared during the check is refused without deleting anything. Only then
+  is that namespace removed while the lock is held. Publish replacement records
+  before consuming: a crash before the consume may leave the orphan to be
+  adopted twice, but it cannot lose published records. Partial removal and
+  directory-sync failures are returned as errors, not reported as success.
+- **Cleanup is owned and narrow.** Only `Session::shutdown` removes a namespace,
+  only while its lock is held, and only after the user reached a clean exit.
+  `consume_orphan` is the explicit adoption path for a discovered orphan. Both
+  are idempotent, report partial failures, and never use PID existence. Dropping
+  or crashing a session releases the lock and deliberately leaves the records for
+  discovery. There is no v2 equivalent of the global `clear`.
+
+The legacy v1 file remains readable and is not deleted by any v2 operation.
+
 ### Panes are views, not buffers
 
 A pane is `{ buffer, top, row, left, detached, rect }` — which buffer, where in
@@ -815,7 +882,7 @@ observes a swallowed key — by pressing it and watching nothing change.
 | Features | `tests/features.rs`: reload (and the confirmation that guards it), recents, session restore, binary refusal, a key override, quick open, trim, regex backreferences, whole-word, UTF-16 and CR round trips, the display toggles, a colour override and the document statistics |
 | Indentation | `tests/indent.rs`: a two-space file indents by two and a tab file by a tab, the file beats the settings, a new buffer uses them, `detect_indent = false` turns it off, a file with no indentation falls back, the status bar names the style, Enter and the pair expansion use the file's width, dedent removes one of its levels, two buffers in one session keep their own styles, and the `Ctrl+Shift+I` menu opens on the current style, offers tabs and the three common widths, sends "Other width…" to the width prompt, refuses a bad width without closing, and cancels on Esc |
 | Typing | `tests/autopair.rs`: every bracket pairs with the caret inside, a closer is stepped over rather than doubled, a selection is surrounded and stays selected (so it can be surrounded again), backspace removes an empty pair whole, Enter opens a bracket pair onto three lines (and does not touch a quote), quotes stay punctuation after a word or `&`, a paste is never completed, one undo removes a pair, `Ctrl+Shift+A` turns the rules off and on, and each of these holds at every caret |
-| Recovery | `tests/recovery.rs`: an unsaved buffer survives a crash with its text and cursor, a clean exit discards the snapshot, a saved buffer is not recovered, an untitled buffer comes back untitled, a file written after the snapshot wins over the copy, a snapshot is applied once, and nothing is written without persistence |
+| Recovery | `tests/recovery.rs`: an unsaved buffer survives a crash with its text and cursor, a clean exit discards the snapshot, a saved buffer is not recovered, an untitled buffer comes back untitled, a file written after the snapshot wins over the copy, a snapshot is applied once, and nothing is written without persistence. `tests/recovery_isolation.rs`: two sessions keep separate records for one path, shutdown removes only its own namespace, dropped sessions stay discoverable, a locked session is excluded even when its heartbeat is stale, an isolated child process holding a live session is excluded and then recovered after an abnormal exit, heartbeat is explicit, records do not depend on a manifest list, >8 MiB text and UTF-16/BE/EOL/BOM/non-UTF-8 paths round-trip, corrupt/unknown/truncated data and real `.<hex>.rec.tmp-*` leftovers are quarantined and reported while valid data survives, `consume_orphan` returns Busy for a live session, refuses a wrong creation time or corrupt manifest without deleting, and then consumes and vanishes, malformed names and symlinks are not followed, Unix modes are `0700`/`0600`, and v1 data is untouched |
 | Panes | `tests/split.rs`: two panes of equal width with a divider between them, one buffer at two scroll positions, an edit visible in both panes, two buffers in two panes, click-to-focus, closing a pane and the refusal to close the last one, a closed buffer leaving no dangling pane index, and a split refused when the panes would be too narrow |
 | Drawing styles | `tests/ui_style.rs`: both styles render the same words, the pixel style frames panels in hairlines where the block style boxes them, a title breaks its own rule, no row is spent on a border and no bar is underlined, and the toggle is announced |
 | Invariants | `tests/property.rs` with proptest: undo symmetry, cursor bounds (with and without wrapping), search range validity, wrap partitioning and round trips, save/load round trips |

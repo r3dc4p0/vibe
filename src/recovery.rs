@@ -41,6 +41,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::buffer::Document;
 
+/// Versioned, per-session recovery storage added in Phase 2.
+///
+/// The legacy [`Record`], [`encode`], [`decode`], [`write`], [`read`] and
+/// [`clear`] APIs above remain the v1 snapshot format. The [`v2`] module is the
+/// multi-session store: one private directory per live process, an advisory
+/// lock that decides whether a session is active, and independently published
+/// records that can be read back without consulting the manifest.
+pub mod v2;
+
 /// Name of the snapshot inside the recovery directory.
 const FILE: &str = "recovery";
 
