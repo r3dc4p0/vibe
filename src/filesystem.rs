@@ -10,10 +10,19 @@
 //!   UTF-16 BOM is refused as binary rather than silently mangled.
 //! * **Preserve line endings.** The dominant convention is detected on load and
 //!   re-applied on save.
-//! * **Preserve permissions.** The temporary file inherits the target's mode
-//!   before the rename, so `chmod 600` secrets stay private.
-//! * **Follow symlinks.** The canonical target is resolved first, so saving a
-//!   symlinked file updates the target instead of replacing the link.
+//! * **Preserve permissions.** On Unix the temp starts at no more than the
+//!   target's mode (0600 for a new file), then the exact target mode is set with
+//!   a checked chmod before the final file sync and rename.
+//! * **Follow symlinks, including dangling ones.** The final link is resolved
+//!   manually so the link survives and its target is written transactionally;
+//!   cycles and resolution errors are reported, never silently bypassed.
+//! * **Refuse hard-linked targets.** An atomic rename would detach the other
+//!   names, so a target with `nlink > 1` is refused before any temp is created.
+//! * **Propagate every required stage.** Open, write, flush, chmod, file sync,
+//!   rename and directory sync failures are returned; success is never claimed
+//!   after a durability step fails. A directory-sync failure happens after the
+//!   rename, so the new bytes are visible even though their durability is
+//!   uncertain; it is still reported as an error and not rolled back.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -310,6 +319,34 @@ pub struct SaveOutcome {
     pub bytes_written: u64,
 }
 
+/// A save stage that an integration test can fail once through the real app.
+///
+/// This is a narrow fault-injection seam, not a user-facing mode: production
+/// never sets it, and the failure is consumed by the next save attempt.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveFailureStage {
+    Open,
+    Write,
+    Flush,
+    Chmod,
+    FileSync,
+    Rename,
+    DirSync,
+}
+
+#[doc(hidden)]
+pub fn save_with_failure(
+    path: &Path,
+    text: &str,
+    eol: Eol,
+    encoding: Encoding,
+    bom: bool,
+    stage: SaveFailureStage,
+) -> Result<SaveOutcome> {
+    save_with_ops(path, text, eol, encoding, bom, &FailingSaveOps(stage))
+}
+
 /// Atomically write `text` to `path`.
 pub fn save(
     path: &Path,
@@ -318,23 +355,188 @@ pub fn save(
     encoding: Encoding,
     bom: bool,
 ) -> Result<SaveOutcome> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() && !parent.exists() {
-            return Err(Error::save(
-                path,
-                io::Error::new(io::ErrorKind::NotFound, "directory does not exist"),
-            ));
+    save_with_ops(path, text, eol, encoding, bom, &RealSaveOps)
+}
+
+/// The filesystem operations an atomic save performs.
+///
+/// The production implementation is [`RealSaveOps`]. Unit tests pass a
+/// per-call scripted implementation so every stage can be failed
+/// deterministically without permissions, root, sleeps or global hooks.
+trait SaveOps {
+    fn open_temp(&self, path: &Path, mode: Option<u32>) -> io::Result<File>;
+    /// Called after successful temp creation and before writing.
+    ///
+    /// Production ignores it; the mode-observation test uses it to inspect the
+    /// real creation mode without a process-global umask or filesystem hook.
+    fn after_open(&self, _path: &Path) {}
+    fn write_all(&self, file: &mut File, bytes: &[u8]) -> io::Result<()>;
+    fn flush(&self, file: &mut File) -> io::Result<()>;
+    fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()>;
+    fn sync_file(&self, file: &File) -> io::Result<()>;
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
+    fn sync_dir(&self, dir: &Path) -> io::Result<()>;
+    fn remove_temp(&self, path: &Path) -> io::Result<()>;
+}
+
+struct FailingSaveOps(SaveFailureStage);
+
+impl SaveOps for FailingSaveOps {
+    fn open_temp(&self, path: &Path, mode: Option<u32>) -> io::Result<File> {
+        if self.0 == SaveFailureStage::Open {
+            return Err(injected_save_failure(self.0));
         }
-    }
-    if path.is_dir() {
-        return Err(Error::IsDirectory(path.to_path_buf()));
+        RealSaveOps.open_temp(path, mode)
     }
 
-    // Resolve symlinks so we update the target file, not the link.
-    let target = match fs::canonicalize(path) {
-        Ok(p) => p,
-        Err(_) => path.to_path_buf(),
+    fn write_all(&self, file: &mut File, bytes: &[u8]) -> io::Result<()> {
+        if self.0 == SaveFailureStage::Write {
+            return Err(injected_save_failure(self.0));
+        }
+        RealSaveOps.write_all(file, bytes)
+    }
+
+    fn flush(&self, file: &mut File) -> io::Result<()> {
+        if self.0 == SaveFailureStage::Flush {
+            return Err(injected_save_failure(self.0));
+        }
+        RealSaveOps.flush(file)
+    }
+
+    fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
+        if self.0 == SaveFailureStage::Chmod {
+            return Err(injected_save_failure(self.0));
+        }
+        RealSaveOps.set_mode(path, mode)
+    }
+
+    fn sync_file(&self, file: &File) -> io::Result<()> {
+        if self.0 == SaveFailureStage::FileSync {
+            return Err(injected_save_failure(self.0));
+        }
+        RealSaveOps.sync_file(file)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        if self.0 == SaveFailureStage::Rename {
+            return Err(injected_save_failure(self.0));
+        }
+        RealSaveOps.rename(from, to)
+    }
+
+    fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+        if self.0 == SaveFailureStage::DirSync {
+            return Err(injected_save_failure(self.0));
+        }
+        RealSaveOps.sync_dir(dir)
+    }
+
+    fn remove_temp(&self, path: &Path) -> io::Result<()> {
+        RealSaveOps.remove_temp(path)
+    }
+}
+
+fn injected_save_failure(stage: SaveFailureStage) -> io::Error {
+    io::Error::other(format!("injected {stage:?} save failure"))
+}
+
+struct RealSaveOps;
+
+impl SaveOps for RealSaveOps {
+    fn open_temp(&self, path: &Path, mode: Option<u32>) -> io::Result<File> {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            if let Some(mode) = mode {
+                options.mode(mode);
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = mode;
+        }
+        options.open(path)
+    }
+
+    fn write_all(&self, file: &mut File, bytes: &[u8]) -> io::Result<()> {
+        file.write_all(bytes)
+    }
+
+    fn flush(&self, file: &mut File) -> io::Result<()> {
+        file.flush()
+    }
+
+    fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(mode))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (path, mode);
+            Ok(())
+        }
+    }
+
+    fn sync_file(&self, file: &File) -> io::Result<()> {
+        file.sync_all()
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        fs::rename(from, to)
+    }
+
+    fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+        sync_dir(dir)
+    }
+
+    fn remove_temp(&self, path: &Path) -> io::Result<()> {
+        fs::remove_file(path)
+    }
+}
+
+fn save_with_ops(
+    path: &Path,
+    text: &str,
+    eol: Eol,
+    encoding: Encoding,
+    bom: bool,
+    ops: &dyn SaveOps,
+) -> Result<SaveOutcome> {
+    let target = resolve_save_target(path)?;
+    let metadata = match fs::metadata(&target) {
+        Ok(meta) => Some(meta),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(Error::save(path, e)),
     };
+
+    if let Some(meta) = &metadata {
+        if meta.is_dir() {
+            return Err(Error::IsDirectory(path.to_path_buf()));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let links = meta.nlink();
+            if links > 1 {
+                return Err(Error::save(
+                    path,
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!(
+                            "file has {links} hard links; an atomic save would break the \
+                             other links. Save under a new name or remove the extra links \
+                             first."
+                        ),
+                    ),
+                ));
+            }
+        }
+    }
+
     let dir = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -342,50 +544,128 @@ pub fn save(
         .unwrap_or_else(|| PathBuf::from("."));
 
     let bytes = encode(text, eol, encoding, bom);
-
+    // The target stem is deliberately not embedded: a legal NAME_MAX filename
+    // plus a suffix would be unsavable. The pid + nanosecond suffix keeps the
+    // sibling name unique, and create_new prevents collisions.
     let tmp_path = dir.join(format!(
-        ".{}.vibe-tmp-{}-{}",
-        target
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "buffer".to_string()),
+        ".vibe-tmp-{}-{}",
         std::process::id(),
         unique_suffix()
     ));
 
-    let result = (|| -> io::Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp_path)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        drop(file);
+    #[cfg(unix)]
+    let initial_mode = Some(
+        metadata
+            .as_ref()
+            .map(|m| {
+                use std::os::unix::fs::PermissionsExt;
+                m.permissions().mode() & 0o7777
+            })
+            .unwrap_or(0o600),
+    );
+    #[cfg(not(unix))]
+    let initial_mode: Option<u32> = None;
 
-        // Preserve the original mode (and ownership where permitted) before the
-        // rename so there is no window where the file is world readable.
+    let mut created = false;
+    let mut renamed = false;
+    let result = (|| -> io::Result<()> {
+        let mut file = ops.open_temp(&tmp_path, initial_mode)?;
+        created = true;
+        ops.after_open(&tmp_path);
+        ops.write_all(&mut file, &bytes)?;
+        ops.flush(&mut file)?;
+
+        // Set the target's exact mode before the durability sync. The initial
+        // open mode is at most the target's mode (umask can only tighten it),
+        // so no earlier window is broader than the target itself.
         #[cfg(unix)]
-        {
+        if let Some(meta) = &metadata {
             use std::os::unix::fs::PermissionsExt;
-            if let Ok(meta) = fs::metadata(&target) {
-                let mode = meta.permissions().mode();
-                let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(mode));
-            }
+            ops.set_mode(&tmp_path, meta.permissions().mode() & 0o7777)?;
         }
 
-        fs::rename(&tmp_path, &target)?;
-        sync_dir(&dir);
+        ops.sync_file(&file)?;
+        drop(file);
+        ops.rename(&tmp_path, &target)?;
+        renamed = true;
+        ops.sync_dir(&dir)?;
         Ok(())
     })();
 
     if let Err(e) = result {
-        let _ = fs::remove_file(&tmp_path);
+        // After a successful rename the temp path is stale: never delete a file
+        // that may have reused that name. Only pre-rename failures own it.
+        if created && !renamed {
+            let _ = ops.remove_temp(&tmp_path);
+        }
         return Err(Error::save(path, e));
     }
 
     Ok(SaveOutcome {
         bytes_written: bytes.len() as u64,
     })
+}
+
+/// Resolve the final target of `path` without silently falling back when a
+/// symlink is dangling or cannot be resolved.
+///
+/// The final component may be a symlink (including a dangling one); its target
+/// is followed manually so the link itself is never renamed over. If the
+/// resolved file does not exist yet, its parent is canonicalised and the name
+/// joined, which keeps a new sibling temp on the same filesystem.
+fn resolve_save_target(path: &Path) -> Result<PathBuf> {
+    const MAX_LINKS: usize = 40;
+    let mut current = path.to_path_buf();
+
+    for _ in 0..MAX_LINKS {
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                let link = fs::read_link(&current).map_err(|e| Error::save(path, e))?;
+                current = if link.is_absolute() {
+                    link
+                } else {
+                    current
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .unwrap_or_else(|| Path::new("."))
+                        .join(link)
+                };
+            }
+            Ok(_) => return fs::canonicalize(&current).map_err(|e| Error::save(path, e)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let parent = current
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."));
+                let dir = fs::canonicalize(parent).map_err(|e| {
+                    if e.kind() == io::ErrorKind::NotFound {
+                        Error::save(
+                            path,
+                            io::Error::new(io::ErrorKind::NotFound, "directory does not exist"),
+                        )
+                    } else {
+                        Error::save(path, e)
+                    }
+                })?;
+                let name = current.file_name().ok_or_else(|| {
+                    Error::save(
+                        path,
+                        io::Error::new(io::ErrorKind::NotFound, "path has no file name"),
+                    )
+                })?;
+                return Ok(dir.join(name));
+            }
+            Err(e) => return Err(Error::save(path, e)),
+        }
+    }
+
+    Err(Error::save(
+        path,
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "too many symbolic links while resolving the save target",
+        ),
+    ))
 }
 
 fn unique_suffix() -> u128 {
@@ -430,16 +710,16 @@ fn encode(text: &str, eol: Eol, encoding: Encoding, bom: bool) -> Vec<u8> {
 }
 
 /// Flush the directory entry so the rename survives a power loss (Unix only).
-fn sync_dir(dir: &Path) {
+fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
-        if let Ok(f) = File::open(dir) {
-            let _ = f.sync_all();
-        }
+        let file = File::open(dir)?;
+        file.sync_all()
     }
     #[cfg(not(unix))]
     {
         let _ = dir;
+        Ok(())
     }
 }
 
@@ -604,6 +884,255 @@ mod tests {
         let path = dir.path().join("nope").join("f.txt");
         let err = save(&path, "x", Eol::Lf, Encoding::Utf8, false).unwrap_err();
         assert!(err.to_string().contains("cannot save"));
+        assert!(
+            err.to_string().contains("directory does not exist"),
+            "the missing parent is named: {err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum FailingStage {
+        Open,
+        Write,
+        Flush,
+        Chmod,
+        FileSync,
+        Rename,
+        DirSync,
+    }
+
+    #[cfg(unix)]
+    struct ScriptedOps {
+        fail: Option<FailingStage>,
+        observed_mode: std::cell::Cell<Option<u32>>,
+        removed: std::cell::Cell<u32>,
+    }
+
+    #[cfg(unix)]
+    impl ScriptedOps {
+        fn ok() -> Self {
+            Self {
+                fail: None,
+                observed_mode: std::cell::Cell::new(None),
+                removed: std::cell::Cell::new(0),
+            }
+        }
+
+        fn failing(stage: FailingStage) -> Self {
+            Self {
+                fail: Some(stage),
+                observed_mode: std::cell::Cell::new(None),
+                removed: std::cell::Cell::new(0),
+            }
+        }
+
+        fn injected(stage: FailingStage) -> io::Error {
+            io::Error::other(format!("injected {stage:?} failure"))
+        }
+    }
+
+    #[cfg(unix)]
+    impl SaveOps for ScriptedOps {
+        fn open_temp(&self, path: &Path, mode: Option<u32>) -> io::Result<File> {
+            if self.fail == Some(FailingStage::Open) {
+                return Err(Self::injected(FailingStage::Open));
+            }
+            RealSaveOps.open_temp(path, mode)
+        }
+
+        fn after_open(&self, path: &Path) {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = fs::metadata(path) {
+                self.observed_mode
+                    .set(Some(meta.permissions().mode() & 0o7777));
+            }
+        }
+
+        fn write_all(&self, file: &mut File, bytes: &[u8]) -> io::Result<()> {
+            if self.fail == Some(FailingStage::Write) {
+                return Err(Self::injected(FailingStage::Write));
+            }
+            RealSaveOps.write_all(file, bytes)
+        }
+
+        fn flush(&self, file: &mut File) -> io::Result<()> {
+            if self.fail == Some(FailingStage::Flush) {
+                return Err(Self::injected(FailingStage::Flush));
+            }
+            RealSaveOps.flush(file)
+        }
+
+        fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
+            if self.fail == Some(FailingStage::Chmod) {
+                return Err(Self::injected(FailingStage::Chmod));
+            }
+            RealSaveOps.set_mode(path, mode)
+        }
+
+        fn sync_file(&self, file: &File) -> io::Result<()> {
+            if self.fail == Some(FailingStage::FileSync) {
+                return Err(Self::injected(FailingStage::FileSync));
+            }
+            RealSaveOps.sync_file(file)
+        }
+
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            if self.fail == Some(FailingStage::Rename) {
+                return Err(Self::injected(FailingStage::Rename));
+            }
+            RealSaveOps.rename(from, to)
+        }
+
+        fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+            if self.fail == Some(FailingStage::DirSync) {
+                return Err(Self::injected(FailingStage::DirSync));
+            }
+            RealSaveOps.sync_dir(dir)
+        }
+
+        fn remove_temp(&self, path: &Path) -> io::Result<()> {
+            self.removed.set(self.removed.get() + 1);
+            RealSaveOps.remove_temp(path)
+        }
+    }
+
+    #[cfg(unix)]
+    fn stage_fixture() -> (tempfile::TempDir, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmp();
+        let path = dir.path().join("notes.txt");
+        fs::write(&path, b"old\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        (dir, path)
+    }
+
+    #[cfg(unix)]
+    fn assert_fails_before_rename(stage: FailingStage) {
+        let (dir, path) = stage_fixture();
+        let ops = ScriptedOps::failing(stage);
+        let err = save_with_ops(&path, "new\n", Eol::Lf, Encoding::Utf8, false, &ops)
+            .expect_err("the injected stage must fail the save");
+        assert!(err.user_message().contains("cannot save"), "{err}");
+        assert_eq!(
+            ops.removed.get(),
+            if stage == FailingStage::Open { 0 } else { 1 },
+            "only a pre-rename failure owns the temp"
+        );
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "old\n",
+            "the original survives a failure before rename"
+        );
+        let temps: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.contains("vibe-tmp"))
+            .collect();
+        assert!(temps.is_empty(), "temp artifacts cleaned: {temps:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_open_failure_propagates_and_cleans_up() {
+        assert_fails_before_rename(FailingStage::Open);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_write_failure_propagates_and_cleans_up() {
+        assert_fails_before_rename(FailingStage::Write);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_flush_failure_propagates_and_cleans_up() {
+        assert_fails_before_rename(FailingStage::Flush);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_chmod_failure_propagates_and_cleans_up() {
+        assert_fails_before_rename(FailingStage::Chmod);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_file_sync_failure_propagates_and_cleans_up() {
+        assert_fails_before_rename(FailingStage::FileSync);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_rename_failure_propagates_and_cleans_up() {
+        assert_fails_before_rename(FailingStage::Rename);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_dir_sync_failure_reports_but_keeps_the_renamed_file() {
+        let (dir, path) = stage_fixture();
+        let ops = ScriptedOps::failing(FailingStage::DirSync);
+        let err = save_with_ops(&path, "new\n", Eol::Lf, Encoding::Utf8, false, &ops)
+            .expect_err("directory fsync failure must not be reported as success");
+        assert!(err.user_message().contains("cannot save"), "{err}");
+        assert_eq!(
+            ops.removed.get(),
+            0,
+            "a post-rename failure must not delete the stale temp path"
+        );
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "new\n",
+            "the rename happened; durability is uncertain but bytes are not rolled back"
+        );
+        let temps: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.contains("vibe-tmp"))
+            .collect();
+        assert!(temps.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temp_initial_mode_never_exceeds_the_existing_target_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, path) = stage_fixture();
+        let ops = ScriptedOps::ok();
+        save_with_ops(&path, "new\n", Eol::Lf, Encoding::Utf8, false, &ops).unwrap();
+        let initial = ops.observed_mode.get().expect("after_open saw the temp");
+        assert_eq!(
+            initial & !0o640,
+            0,
+            "initial temp mode {initial:o} has no bits outside the target's 0640"
+        );
+        let final_mode = fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(final_mode, 0o640, "checked chmod restores the target mode");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_file_temp_starts_at_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmp();
+        let path = dir.path().join("new.txt");
+        let ops = ScriptedOps::ok();
+        save_with_ops(&path, "new\n", Eol::Lf, Encoding::Utf8, false, &ops).unwrap();
+        let initial = ops.observed_mode.get().expect("after_open saw the temp");
+        assert_eq!(
+            initial & !0o600,
+            0,
+            "new-file temp mode {initial:o} has no group/other bits"
+        );
+        let final_mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            final_mode & 0o077,
+            0,
+            "new file is not group/other readable"
+        );
     }
 
     #[test]

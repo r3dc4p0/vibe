@@ -1,21 +1,17 @@
 //! P0 regressions for the atomic-save primitive.
 //!
 //! `filesystem::save` writes a sibling temp file and renames it over the
-//! target. That protects against truncation, but the details around the rename
-//! are observable:
+//! resolved target. These tests pin the integrity boundaries:
 //!
-//! * the temp file is created with ordinary umask-derived permissions and only
-//!   `chmod`ed to the target's mode after the bytes are written and synced, so
-//!   a private file is briefly world/group readable;
-//! * a target with multiple hard links loses the other names: the rename
-//!   detaches them and they keep the old content;
-//! * a dangling symlink is not followed (canonicalize fails), so the rename
-//!   replaces the link itself with a regular file.
+//! * a target with multiple hard links is refused before any temp is created;
+//! * a dangling symlink is followed to a new target while the link survives;
+//! * symlink cycles fail without replacing any link;
+//! * UTF-16/BOM/CRLF, valid symlinks, permission preservation and temp cleanup
+//!   remain locked.
 //!
-//! The first is a race and is recorded in `docs/validation.md` as an
-//! inspection finding; the other two are deterministic and pinned here. The
-//! encoding/EOL and permission cases are passing locks: they describe behaviour
-//! the current implementation already gets right.
+//! Stage-failure injection (open/write/flush/chmod/sync/rename/dir-sync) lives
+//! in the `filesystem` unit tests, where the production-identical helper can be
+//! scripted without root, permissions or sleeps.
 
 mod common;
 
@@ -104,36 +100,7 @@ fn temp_files(dir: &Path) -> Vec<String> {
 }
 
 #[test]
-fn a_failed_atomic_save_leaves_no_temp_file_behind() {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let scratch = Scratch::new();
-        let dir = scratch.path().join("locked");
-        fs::create_dir_all(&dir).expect("create locked dir");
-        let path = dir.join("notes.txt");
-        fs::write(&path, "old\n").expect("write fixture");
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).expect("lock dir");
-
-        let result = filesystem::save(&path, "new\n", Eol::Lf, Encoding::Utf8, false);
-
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("unlock dir");
-        assert!(result.is_err(), "the save cannot create its temp file");
-        assert!(
-            temp_files(&dir).is_empty(),
-            "a failed save must not leave .vibe-tmp files: {:?}",
-            temp_files(&dir)
-        );
-        assert_eq!(
-            fs::read_to_string(&path).expect("read original"),
-            "old\n",
-            "the original is untouched"
-        );
-    }
-}
-
-#[test]
-fn atomic_save_updates_every_hard_link_to_the_file() {
+fn atomic_save_refuses_a_hard_linked_target_without_touching_any_link() {
     #[cfg(unix)]
     {
         let scratch = Scratch::new();
@@ -141,20 +108,31 @@ fn atomic_save_updates_every_hard_link_to_the_file() {
         let sibling = scratch.path().join("sibling.txt");
         fs::hard_link(&primary, &sibling).expect("create hard link");
 
-        filesystem::save(&primary, "new\n", Eol::Lf, Encoding::Utf8, false)
-            .expect("save through one link");
+        let err = filesystem::save(&primary, "new\n", Eol::Lf, Encoding::Utf8, false)
+            .expect_err("a hard-linked target must be refused");
 
-        assert_eq!(fs::read_to_string(&primary).expect("read primary"), "new\n");
+        let message = err.user_message();
+        assert!(message.contains("hard link"), "{message}");
+        assert!(message.contains("2 hard links"), "{message}");
+        assert_eq!(
+            fs::read_to_string(&primary).expect("read primary"),
+            "old\n",
+            "the primary link keeps its bytes"
+        );
         assert_eq!(
             fs::read_to_string(&sibling).expect("read sibling"),
-            "new\n",
-            "a rename over one name must not leave another hard link with stale content"
+            "old\n",
+            "the sibling link keeps its bytes"
+        );
+        assert!(
+            temp_files(scratch.path()).is_empty(),
+            "the refusal happens before temp creation"
         );
     }
 }
 
 #[test]
-fn atomic_save_follows_a_dangling_symlink_instead_of_replacing_it() {
+fn atomic_save_follows_a_dangling_symlink_and_preserves_the_link() {
     #[cfg(unix)]
     {
         let scratch = Scratch::new();
@@ -174,6 +152,144 @@ fn atomic_save_follows_a_dangling_symlink_instead_of_replacing_it() {
             fs::read_to_string(&target).expect("read symlink target"),
             "new\n",
             "the content belongs in the link target"
+        );
+    }
+}
+
+#[test]
+fn atomic_save_follows_a_relative_dangling_symlink() {
+    #[cfg(unix)]
+    {
+        let scratch = Scratch::new();
+        let subdir = scratch.path().join("sub");
+        fs::create_dir(&subdir).expect("create subdir");
+        let target = scratch.path().join("outside.txt");
+        let link = subdir.join("link.txt");
+        std::os::unix::fs::symlink("../outside.txt", &link).expect("create symlink");
+
+        filesystem::save(&link, "new\n", Eol::Lf, Encoding::Utf8, false)
+            .expect("save through relative dangling symlink");
+
+        assert!(
+            fs::symlink_metadata(&link)
+                .expect("stat link")
+                .file_type()
+                .is_symlink(),
+            "the relative link survives"
+        );
+        assert_eq!(
+            fs::read_to_string(&target).expect("read target"),
+            "new\n",
+            "the relative target is created"
+        );
+    }
+}
+
+#[test]
+fn atomic_save_keeps_a_valid_symlink_and_updates_its_target() {
+    #[cfg(unix)]
+    {
+        let scratch = Scratch::new();
+        let target = scratch.file("target.txt", "old\n");
+        let link = scratch.path().join("link.txt");
+        std::os::unix::fs::symlink("target.txt", &link).expect("create symlink");
+
+        filesystem::save(&link, "new\n", Eol::Lf, Encoding::Utf8, false).expect("save via link");
+
+        assert!(fs::symlink_metadata(&link)
+            .expect("stat link")
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read_to_string(&target).expect("read target"), "new\n");
+    }
+}
+
+#[test]
+fn atomic_save_refuses_a_symlink_cycle_without_replacing_anything() {
+    #[cfg(unix)]
+    {
+        let scratch = Scratch::new();
+        let first = scratch.path().join("first.txt");
+        let second = scratch.path().join("second.txt");
+        std::os::unix::fs::symlink("second.txt", &first).expect("first link");
+        std::os::unix::fs::symlink("first.txt", &second).expect("second link");
+
+        let err = filesystem::save(&first, "new\n", Eol::Lf, Encoding::Utf8, false)
+            .expect_err("a cycle cannot be resolved");
+
+        assert!(
+            err.user_message().contains("symbolic links"),
+            "the error is actionable: {}",
+            err.user_message()
+        );
+        assert!(fs::symlink_metadata(&first)
+            .expect("stat first")
+            .file_type()
+            .is_symlink());
+        assert!(fs::symlink_metadata(&second)
+            .expect("stat second")
+            .file_type()
+            .is_symlink());
+        assert!(temp_files(scratch.path()).is_empty());
+    }
+}
+
+#[test]
+fn atomic_save_handles_a_near_name_max_target() {
+    #[cfg(unix)]
+    {
+        let scratch = Scratch::new();
+        let name = format!("{}.txt", "n".repeat(250));
+        assert_eq!(name.len(), 254, "near NAME_MAX but legal");
+        let path = scratch.path().join(&name);
+        fs::write(&path, "old\n").expect("write near-max fixture");
+
+        filesystem::save(&path, "new\n", Eol::Lf, Encoding::Utf8, false)
+            .expect("a legal long filename remains savable");
+
+        assert_eq!(fs::read_to_string(&path).expect("read target"), "new\n");
+        assert!(
+            temp_files(scratch.path()).is_empty(),
+            "bounded temp naming leaves no artifact"
+        );
+    }
+}
+
+#[test]
+fn atomic_save_follows_an_absolute_dangling_symlink_across_directories() {
+    #[cfg(unix)]
+    {
+        let scratch = Scratch::new();
+        let link_dir = scratch.path().join("links");
+        let target_dir = scratch.path().join("targets");
+        fs::create_dir(&link_dir).expect("create link dir");
+        fs::create_dir(&target_dir).expect("create target dir");
+        let target = target_dir.join("created-by-save.txt");
+        let link = link_dir.join("link.txt");
+        std::os::unix::fs::symlink(&target, &link).expect("create absolute symlink");
+        assert!(target.is_absolute());
+
+        filesystem::save(&link, "new\n", Eol::Lf, Encoding::Utf8, false)
+            .expect("save through absolute dangling symlink");
+
+        assert!(
+            fs::symlink_metadata(&link)
+                .expect("stat link")
+                .file_type()
+                .is_symlink(),
+            "the link itself survives"
+        );
+        assert_eq!(
+            fs::read_to_string(&target).expect("read resolved target"),
+            "new\n"
+        );
+        assert!(
+            temp_files(&link_dir).is_empty(),
+            "no temp artifact beside the link"
+        );
+        assert!(
+            temp_files(&target_dir).is_empty(),
+            "no temp artifact beside the resolved target"
         );
     }
 }

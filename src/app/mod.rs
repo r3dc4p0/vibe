@@ -132,6 +132,8 @@ pub struct App {
     /// Narrow on purpose: there is no event-loop queue, just the kind of batch
     /// and a fresh scan of modified document ids whenever it resumes.
     pending_batch: Option<BatchKind>,
+    /// One-shot stage failure for integration tests; production leaves it None.
+    save_failure_stage: Option<crate::filesystem::SaveFailureStage>,
     brackets_cache: BracketCache,
     /// Last mouse press, for double- and triple-click selection.
     last_click: Option<(Instant, u16, u16)>,
@@ -295,6 +297,7 @@ impl App {
             quit_pending: false,
             pending_close_after_save: None,
             pending_batch: None,
+            save_failure_stage: None,
             diff: None,
             pending_compare: None,
             brackets_cache: None,

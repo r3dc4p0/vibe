@@ -399,6 +399,12 @@ impl App {
 
     // -------------------------------------------------------------- saving
 
+    /// Fail the next save attempt at `stage` (integration-test seam only).
+    #[doc(hidden)]
+    pub fn inject_save_failure(&mut self, stage: filesystem::SaveFailureStage) {
+        self.save_failure_stage = Some(stage);
+    }
+
     /// Save the active buffer, prompting for a path when it has none.
     pub fn save_active(&mut self, force_as: bool) {
         let Some(idx) = self.active_index() else {
@@ -538,7 +544,11 @@ impl App {
         let encoding = doc.encoding();
         let bom = doc.bom();
 
-        match filesystem::save(path, &text, eol, encoding, bom) {
+        let result = match self.save_failure_stage.take() {
+            Some(stage) => filesystem::save_with_failure(path, &text, eol, encoding, bom, stage),
+            None => filesystem::save(path, &text, eol, encoding, bom),
+        };
+        match result {
             Ok(outcome) => {
                 let doc = &mut self.buffers[idx];
                 doc.mark_saved();

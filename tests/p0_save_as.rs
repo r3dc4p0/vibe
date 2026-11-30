@@ -23,6 +23,7 @@ use std::path::Path;
 use common::*;
 use crossterm::event::KeyCode;
 use vibe::buffer::TxKind;
+use vibe::filesystem::SaveFailureStage;
 use vibe::ui::{Confirm, Overlay};
 
 fn confirm(app: &mut vibe::app::App) -> &Confirm {
@@ -204,46 +205,39 @@ fn a_failed_save_as_keeps_the_original_path_and_file() {
 
 #[test]
 fn a_write_failure_after_confirmation_leaves_the_destination_intact() {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let scratch = Scratch::new();
-        let dir = scratch.path().join("locked");
-        fs::create_dir_all(&dir).expect("create locked dir");
-        let source = scratch.file("source.txt", "source\n");
-        let destination = dir.join("destination.txt");
-        fs::write(&destination, "precious destination\n").expect("write destination");
+    let scratch = Scratch::new();
+    let source = scratch.file("source.txt", "source\n");
+    let destination = scratch.file("destination.txt", "precious destination\n");
 
-        let mut app = editor(scratch.path());
-        open(&mut app, &source);
-        dirty(app.active_doc_mut().unwrap(), "edited ");
+    let mut app = editor(scratch.path());
+    open(&mut app, &source);
+    dirty(app.active_doc_mut().unwrap(), "edited ");
 
-        save_as(&mut app, &destination);
-        let _ = confirm(&mut app);
+    save_as(&mut app, &destination);
+    let _ = confirm(&mut app);
 
-        // The prompt has been shown; now the write cannot create its temp file.
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).expect("lock dir");
-        plain(&mut app, KeyCode::Char('y'));
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("unlock dir");
+    // App-level one-shot seam: the next save fails at write, after the
+    // overwrite was confirmed and without permissions/root.
+    app.inject_save_failure(SaveFailureStage::Write);
+    plain(&mut app, KeyCode::Char('y'));
 
-        assert_eq!(app.last_level(), Some(vibe::ui::Level::Error));
-        assert_eq!(
-            fs::read_to_string(&destination).expect("read destination"),
-            "precious destination\n",
-            "a failed confirmed overwrite must leave the destination intact"
-        );
-        assert_eq!(
-            fs::read_to_string(&source).expect("read source"),
-            "source\n"
-        );
-        assert_eq!(
-            app.active_doc().and_then(|d| d.path()),
-            Some(source.as_path())
-        );
-        assert!(modified(&app));
-        assert!(temp_files(&dir).is_empty());
-        assert!(matches!(app.ui.overlay, Overlay::None));
-    }
+    assert_eq!(app.last_level(), Some(vibe::ui::Level::Error));
+    assert_eq!(
+        fs::read_to_string(&destination).expect("read destination"),
+        "precious destination\n",
+        "a failed confirmed overwrite must leave the destination intact"
+    );
+    assert_eq!(
+        fs::read_to_string(&source).expect("read source"),
+        "source\n"
+    );
+    assert_eq!(
+        app.active_doc().and_then(|d| d.path()),
+        Some(source.as_path())
+    );
+    assert!(modified(&app));
+    assert!(temp_files(scratch.path()).is_empty());
+    assert!(matches!(app.ui.overlay, Overlay::None));
 }
 
 #[test]
