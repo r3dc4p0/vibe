@@ -53,6 +53,24 @@ Nothing here has been released, tagged or published.
 - Quick Open reports that it is indexing, honours `files.find_root` and
   `files.find_files`, and ranks without cloning and sorting the whole index.
 
+### Large saves leave the input thread
+
+- `Ctrl+S` on a buffer above 16 MiB now writes on a worker thread: on a 64 MiB
+  buffer the command returns in about 0.1 ms instead of blocking for ~100 ms.
+  The status bar shows `saving…` until the bytes are on disk.
+- A save that overlaps typing writes the text as it was when you pressed the key,
+  leaves the buffer marked modified, and says that the newer edits are not on
+  disk. It never claims to have written text it did not see.
+- Closing, quitting, Save As, Save All and a second save are refused while a write
+  is in flight, naming the file, instead of leaving with the request unfinished.
+- The destination check made before the write is enforced again inside it, so a
+  file changed by another program during the save is not clobbered.
+- The recovery snapshot is kept when the buffer is still dirty after the save,
+  rather than being discarded on the strength of a write that did not include the
+  newer edits.
+- Save As, Save All and the overwrite after a conflict prompt remain synchronous
+  and are documented as such.
+
 ### Failures stay visible
 
 - Warnings and errors no longer vanish after four seconds. `ui.message_timeout_ms`

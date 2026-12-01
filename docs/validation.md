@@ -56,7 +56,7 @@ the focused tests below were run.
 | Phase 3 overall gate | `cargo test --all-features` **943 passed, 2 ignored, 0 failed**; `cargo fmt --all -- --check` exit 0; strict clippy `--all-targets --all-features -- -D warnings` clean. Review state: self-review plus targeted regressions; independent GLM review of Phase 3 is **outstanding** (provider usage limit) |
 | Phase 4 focused gate | `tests/phase4.rs` 18/18 (section-level config recovery, unknown section/key/field warnings, value warnings, undo cap honoured and default unchanged, error outlives the timeout while info does not, message centre list/clear, palette blocked row + refusal message, bookmark toggle from the palette, Super+C is not text, tab strip keeps the active tab with `…N`, cell-width truncation, startup cursor); `tests/cli.rs` 10/10 (`--`, `+LINE[:COL]`, `--line`/`--column` defaults, malformed jump refused, stdin refused, unknown option names the way out, style spellings); `theme::tests` 7/7 including measured WCAG ratios for the contrast theme |
 | Phase 4 overall gate | `cargo test --all-features` **973 passed, 2 ignored, 0 failed**; fmt clean; strict clippy clean. Not done in this phase and documented as limits: stdin input, read-only mode, `--diff`, automatic diff recomputation, `.gitignore` filtering |
-| Phase 5 domain audit | 19 domains read against the documented promise; `cargo test --all-features` **981 passed, 2 ignored, 0 failed**. Gaps named rather than papered over: the OS pasteboard is never exercised, UTF-16BE has no direct save test, and only `vibe-contrast` has asserted contrast ratios |
+| Phase 5 domain audit | 19 domains read against the documented promise; `cargo test --all-features` **989 passed, 2 ignored, 0 failed**. Gaps named rather than papered over: the OS pasteboard is never exercised, UTF-16BE has no direct save test, and only `vibe-contrast` has asserted contrast ratios |
 | Phase 6 documentation gate | `tests/docs.rs` 6/6: one version across README, `docs/index.html` and `Cargo.toml`; `docs/commands.md` agrees with the registry on count and ids; every internal anchor in both HTML pages resolves; every README link exists. Published site checked: returns 200 and shows 0.15.0, i.e. it lags `main` by design — nothing was deployed |
 | Phase 7 release readiness | MSRV checked in CI from `Cargo.toml` (1.91, verified locally with `cargo +1.91 check`); `cargo audit` on change and weekly; Windows build+test advisory; `scripts/measure.sh` reproducible startup (32.5 ms median, 25 runs; the script now resolves the real target directory instead of assuming `./target`); crate metadata complete; release checklist and changelog written. Nothing pushed, tagged or published |
 | Phase 1 overall gate | **Passed GLM independent review**: no known silent overwrite, force-write conflict, partial replacement or failed-save corruption in reviewed paths. macOS runtime evidence; Windows/non-Unix identity and replacement limits remain explicitly unverified until Phase 7 |
@@ -87,6 +87,7 @@ the focused tests below were run.
 | 4.3 | CLI `--`, `+LINE[:COL]`, `--line`/`--column`, exit codes, warnings | DeepSeek | Complete for the implemented grammar | `src/cli.rs` (extracted from `main.rs` so it is testable); `tests/cli.rs` 10/10 | stdin, read-only and `--diff` deliberately not added — no complete workflow behind them, and `docs/manual.html` says so |
 | 4.4 | Super/Cmd exclusion, bookmark command, terminal-safe fallbacks | DeepSeek | Complete | Super/Hyper/Meta character events are not text (`tests/phase4.rs`); `view.toggleBookmark` reachable from the palette with no default chord; existing Ctrl+K fallback and Ctrl+C copy behaviour unchanged | Self-review |
 | 4.5 | Active tab visible on overflow, display-cell chrome, mixed CR+LF | DeepSeek | Complete | `tab_window` windows around the active tab with `…N` on both sides; `fit` and tab widths measure cells; mixed CR+LF warning was already in `install` | Self-review; contrast work covers the "reasonable target" item with measured pairs |
+| 3.2b | Asynchronous save of large buffers: worker, epoch-guarded dirty state, refusal while in flight, precondition enforced at write time | DeepSeek | Complete on macOS | `tests/async_save.rs` 8/8 (editor stays responsive and the file holds the pre-save text; snapshot not the later text is written; clean on completion; small saves stay synchronous; injected worker failure reports and keeps dirty; destination changed during the write survives; close/quit/Save As refused with a message; second save refused; status bar shows `saving…`). Measured: 64 MiB buffer, `Ctrl+S` returns in 0.12 ms, write completes in 104 ms (synchronous path: 100 ms blocked) | Self-review; the recovery-record interaction is source-reviewed, not record-level tested |
 | 5 | Domain audit of every feature area | DeepSeek | Complete (documentation-level audit) | matrix rows above name the file, the test count and the specific guarantees; three gaps recorded (OS pasteboard, UTF-16BE save, dark/light contrast) | Self-review; no independent review of the audit itself |
 
 ## P0 findings
@@ -416,7 +417,7 @@ exists and the behaviour is not claimed.
 
 1. **Intentionally red tests.** Phase 0 ended with seven failing tests; packets
    1.1, 1.2a, 1.3, 1.4a, 1.4b and 1.4c fixed all seven. `cargo test
-   --all-features` is now **981 passed, 2 ignored, 0 failed** (Phase 5).
+   --all-features` is now **989 passed, 2 ignored, 0 failed** (Phase 5).
 2. **Replace All seam.** `replace_all_with` uses a private
    `replace_all_with_full_limit` seam so tests can inject a small budget; the
    confirming scan probes `full_limit + 1`, so exactly-at-cap proceeds and
@@ -523,10 +524,13 @@ exists and the behaviour is not claimed.
     edit; closing it is the documented way out. (e) Phase 3 has no independent
     GLM review yet — provider usage limit — so its evidence is self-review plus
     the focused regressions listed above.
-17. **Phase 3.2 outstanding.** `3.2` asks for progress/cancellation on long
-    operations and for moving large saves off the input thread. The loader pool
-    and the bounded finder are done; the save path is not, and it is the largest
-    remaining item in that packet.
+17. **Phase 3.2 — resolved for saves.** Large saves now run on a worker
+    (packet 3.2b). What remains synchronous is stated rather than implied: Save
+    As, Save All and the overwrite after a conflict prompt. Cancellation is not
+    offered for a save: once the rename has happened, "cancel" would be a lie
+    about what is on disk. Progress is a `saving…` status segment and a message
+    at completion, not a byte percentage, because the write path does not report
+    bytes and inventing a number would be worse than showing none.
 
 16. **Phase 2.4 terminal lifecycle.** Setup is staged and rolls back only the
     stages that succeeded; restoration is single-owner through an atomic claim,

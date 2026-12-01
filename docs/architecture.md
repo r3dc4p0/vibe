@@ -178,6 +178,56 @@ validation is deferred to the Phase 7 CI gate.
 The file's EOL style and encoding are properties of the document, applied on
 write, so a CRLF file stays CRLF after editing.
 
+### A large save leaves the input thread
+
+Encoding, writing and syncing a big buffer is the longest thing the editor does
+on purpose, and doing it on the input thread froze the window for as long as it
+took: 100 ms on a 64 MiB buffer, more on slower disks. A save of a buffer above
+`ASYNC_SAVE_THRESHOLD` (16 MiB) now runs on a single worker thread, and the
+input thread only does the part that needs the user: deciding whether the save
+may overwrite anything.
+
+Three decisions make that safe rather than merely faster.
+
+**The destination decision is made once, on the input thread, by the same code.**
+`save_plan` is the single place that inspects the destination and returns either
+a precondition (`Replace`, `Absent` or `Snapshot`) or "this needs the user". The
+synchronous path and the worker path both go through it, so the two cannot
+disagree about whether overwriting is allowed — and the precondition is enforced
+again inside the write, immediately before publication, which narrows the
+check→write window instead of widening it.
+
+**The buffer is marked clean as of the epoch the save saw, not as of now.**
+`Document::snapshot` is an `O(1)` rope clone, so taking the text does not copy
+it; the worker materialises it. The save records `History::epoch` — the count of
+text-changing steps — and completion calls `mark_saved_at(epoch)`. Anything typed
+while the write was in flight leaves `text_applied` past that epoch, so the
+buffer stays dirty and the message says the newer edits are not on disk. The
+alternative — marking clean on completion — would report text as saved that the
+file has never contained.
+
+**Nothing that would leave the buffer runs while the write is in flight.**
+Closing, quitting, Save As, Save All and a second save are refused with a message
+naming the file. Each would either exit with the request unfinished or start a
+second writer whose result depends on which finished last. One save is in flight
+at a time, which is why a single worker is enough.
+
+The recovery record is only discarded when the buffer is genuinely clean after
+the epoch is applied: text typed during the write is not on disk, and removing
+its only other copy would turn a successful save into a new window in which a
+crash loses the newer edits.
+
+Save As, Save All and the overwrite after a conflict prompt stay synchronous.
+Each is followed immediately by state that depends on the result — a path
+adoption, a batch continuation — and threading that through the completion
+handler would mean moving the batch machinery off the call stack for no
+responsiveness the user asked for.
+
+Memory is unchanged by any of this, and that is worth stating plainly: the write
+already materialises the whole text as a `String` and then as encoded bytes, so
+peak usage is about twice the file size. The worker moves that cost off the
+input thread; it does not remove it.
+
 ### Watching a file that someone else is writing
 
 Saves are atomic, and so is almost everything else that writes a file: `git`,

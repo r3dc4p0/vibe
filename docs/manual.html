@@ -231,6 +231,30 @@ vibe -- -weird-name.txt   # `--` ends the options</code></pre>
       <li>If a durability step fails (flush, sync, rename), the save is reported as failed. Vibe does not say "saved" when it cannot prove the bytes reached the disk.</li>
     </ul>
 
+    <h3>Large saves do not stop you typing</h3>
+    <p>
+      A save of a buffer above 16&nbsp;MiB is handed to a worker thread: the
+      editor keeps accepting keystrokes, the status bar shows
+      <em>saving…</em>, and the message appears when the bytes are actually on
+      disk. On a 64&nbsp;MiB buffer, <kbd>Ctrl+S</kbd> returns in about 0.1&nbsp;ms
+      and the write completes about 100&nbsp;ms later.
+    </p>
+    <p>
+      Two consequences worth knowing. If you type while the write is in flight,
+      the file receives the text as it was when you pressed <kbd>Ctrl+S</kbd>, the
+      buffer stays marked modified, and the message says so — a save never claims
+      to have written text it did not see. And while one save is in flight, closing,
+      quitting, Save As, Save All and a second <kbd>Ctrl+S</kbd> are refused with a
+      message naming the file: they would either leave with the write unfinished or
+      race it. The write is short; try again when the bar stops saying
+      <em>saving…</em>.
+    </p>
+    <p>
+      Save As, Save All and the overwrite that follows a conflict prompt still
+      write on the input thread, because each is followed immediately by state
+      that depends on the result. They block for as long as the write takes.
+    </p>
+
     <h3>Save As</h3>
     <p>
       <kbd>Ctrl+Shift+S</kbd> asks before replacing an existing file, and Cancel is
@@ -580,7 +604,7 @@ cargo bench</code></pre>
       <li><strong>Line commands act on the primary caret.</strong> Duplicate, delete, move, comment, indent and trim collapse multiple carets; typing and deleting do not.</li>
       <li><strong>Highlighting is a line lexer, not a parser.</strong> Unusual constructs (raw strings, nested comments) can be coloured wrongly; the text is never affected.</li>
       <li><strong>Regex search is not incremental</strong> on very large files.</li>
-      <li><strong>Saves are synchronous.</strong> A very large save blocks input until it finishes.</li>
+      <li><strong>Only an ordinary save is asynchronous.</strong> <kbd>Ctrl+S</kbd> on a buffer above 16&nbsp;MiB writes on a worker thread and the status bar says <em>saving…</em> until it lands; Save As, Save All and the overwrite after a conflict prompt still write on the input thread and block until they finish.</li>
       <li><strong>Quick Open has no <code>.gitignore</code> engine.</strong> It skips a fixed list of VCS and build directories and stops at <code>files.find_files</code>; generated files outside those names will appear.</li>
       <li><strong>No stdin input, no read-only mode, no <code>--diff</code> flag.</strong> Comparison is started from inside the editor, where it can be closed again.</li>
       <li><strong>Windows is built and tested in CI but is not a supported platform yet.</strong> File replacement and recovery use platform-specific paths that have not seen real use.</li>
