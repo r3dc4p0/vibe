@@ -130,3 +130,19 @@ fn the_ui_style_accepts_both_spellings() {
     );
     assert!(parse(&["--ui", "nonsense"]).is_err());
 }
+
+#[test]
+fn diff_takes_exactly_two_files() {
+    let args = parse(&["--diff", "a.txt", "b.txt"]).expect("two files compare");
+    assert!(args.diff);
+    assert_eq!(args.targets.len(), 2);
+
+    for bad in [
+        vec!["--diff"],
+        vec!["--diff", "a.txt"],
+        vec!["--diff", "a", "b", "c"],
+    ] {
+        let err = parse(&bad).expect_err("the count is checked, not guessed");
+        assert!(err.contains("exactly two files"), "{err}");
+    }
+}

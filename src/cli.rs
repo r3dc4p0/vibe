@@ -29,6 +29,7 @@ OPTIONS:
         --list-keys         Print the effective key bindings and exit
         --key-report        Explain which shortcuts this terminal takes or merges
         --smoke             Start, draw one frame and exit (startup check)
+        --diff              Compare the two files given and start in that view
     -v, --verbose           Verbose logging (debug level)
 
     `--` ends the options: everything after it is a file name, so a file
@@ -70,6 +71,8 @@ pub struct Args {
     pub list_keys: bool,
     pub key_report: bool,
     pub smoke: bool,
+    /// Start a comparison between the two files given.
+    pub diff: bool,
     pub help: bool,
     pub version: bool,
 }
@@ -128,6 +131,7 @@ where
         list_keys: false,
         key_report: false,
         smoke: false,
+        diff: false,
         help: false,
         version: false,
     };
@@ -162,6 +166,7 @@ where
             "--list-keys" => args.list_keys = true,
             "--key-report" => args.key_report = true,
             "--smoke" => args.smoke = true,
+            "--diff" => args.diff = true,
             "-" => {
                 return Err(
                     "reading from stdin is not supported; save it to a file and open that"
@@ -227,6 +232,12 @@ where
 
     if pending.is_some() {
         return Err("a `+LINE` jump must come before the file it applies to".to_string());
+    }
+    if args.diff && args.targets.len() != 2 {
+        return Err(format!(
+            "--diff compares exactly two files, got {}",
+            args.targets.len()
+        ));
     }
     for target in &mut args.targets {
         if target.line.is_none() {

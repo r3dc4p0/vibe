@@ -200,6 +200,7 @@ vibe a.rs b.rs            # open several, in order
 vibe +42 src/main.rs      # line 42
 vibe +42:8 src/main.rs    # line 42, column 8
 vibe --line 42 a.rs b.rs  # the same line in every file
+vibe --diff a.rs b.rs     # start in a comparison of the two files
 vibe -- -weird-name.txt   # `--` ends the options</code></pre>
     <table>
       <thead><tr><th>Key</th><th>Action</th></tr></thead>
@@ -348,7 +349,7 @@ vibe -- -weird-name.txt   # `--` ends the options</code></pre>
       <kbd>Ctrl+Left</kbd>/<kbd>Right</kbd> or a click.
     </p>
     <p>
-      <kbd>Alt+D</kbd> compares the current buffer with another file, line by line,
+      <kbd>Alt+D</kbd> — or <code>vibe --diff a.rs b.rs</code> at startup — compares the current buffer with another file, line by line,
       in the same two panes. <code>]</code> and <code>[</code> step through changes.
       <strong>The comparison is read-only</strong>: every command that could edit,
       save, close or replace one of the two documents is refused with a message
@@ -613,7 +614,7 @@ cargo bench</code></pre>
       <li><strong>Regex search is not incremental</strong> on very large files.</li>
       <li><strong>Save As is synchronous.</strong> <kbd>Ctrl+S</kbd>, Save All and Quit All write buffers above 16&nbsp;MiB on a worker thread and the status bar says <em>saving…</em> until it lands; Save As and the overwrite after a conflict prompt still block until they finish.</li>
       <li><strong>Quick Open stops at <code>files.find_files</code>.</strong> It honours <code>.gitignore</code> files, including nested ones, unless <code>files.respect_gitignore = false</code>; the fixed list of VCS and build directories applies either way.</li>
-      <li><strong>No stdin input, no read-only mode, no <code>--diff</code> flag.</strong> Comparison is started from inside the editor, where it can be closed again.</li>
+      <li><strong>No stdin input and no read-only mode.</strong> A comparison can be started from the command line with <code>--diff</code>, or from inside the editor where it can be closed again.</li>
       <li><strong>Windows is built and tested in CI but is not a supported platform yet.</strong> File replacement and recovery use platform-specific paths that have not seen real use.</li>
     </ul>
     <p>

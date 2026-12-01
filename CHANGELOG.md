@@ -62,6 +62,13 @@ runs, unchanged from the figure in the README.
 - Quick Open reports that it is indexing, honours `files.find_root` and
   `files.find_files`, and ranks without cloning and sorting the whole index.
 
+### `--diff` on the command line
+
+- `vibe --diff a.rs b.rs` opens the first file and starts the read-only
+  comparison with the second, which is what a reviewer wants from a shell rather
+  than four keystrokes. Exactly two files are required; anything else is an error
+  rather than a guess.
+
 ### Every theme is measured, not just the accessible one
 
 - `vibe-dark` and `vibe-light` now have their contrast ratios computed in the

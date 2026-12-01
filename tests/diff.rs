@@ -576,3 +576,18 @@ fn the_engine_and_the_view_agree_about_the_rows() {
         1
     );
 }
+
+#[test]
+fn a_comparison_can_be_started_from_the_command_line() {
+    // The wiring `--diff` uses: open the first file, hand the second to the
+    // comparison. Small files load synchronously, so the view is up at once.
+    let scratch = Scratch::new();
+    let left = scratch.file("left.txt", "a\nb\n");
+    let right = scratch.file("right.txt", "a\nc\n");
+    let mut app = editor(scratch.path());
+    open(&mut app, &left);
+
+    app.compare_with_path(right);
+
+    assert!(app.diff_open(), "the comparison is open");
+}

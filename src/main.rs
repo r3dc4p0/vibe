@@ -136,12 +136,17 @@ fn main() -> ExitCode {
         }
     };
 
+    // `--diff` opens the first file as the buffer and hands the second to the
+    // comparison, which starts as soon as that file has loaded — immediately
+    // for a small file, when the worker lands for a large one.
+    let mut targets = args.targets;
+    let compared = if args.diff { targets.pop() } else { None };
     let mut app = App::new_with_targets(
         config,
         loaded.path,
         warnings,
         guard.enhanced_keys(),
-        args.targets
+        targets
             .iter()
             .map(|t| vibe::app::OpenTarget {
                 path: t.path.clone(),
@@ -150,6 +155,9 @@ fn main() -> ExitCode {
             })
             .collect(),
     );
+    if let Some(other) = compared {
+        app.compare_with_path(other.path);
+    }
 
     let result = if args.smoke {
         app.run_once(&mut terminal)

@@ -61,6 +61,7 @@ vibe                    # empty buffer
 vibe notes.md           # open a file (created on first save if missing)
 vibe a.rs b.rs          # several files, in order
 vibe +42:8 src/main.rs  # line 42, column 8
+vibe --diff a.rs b.rs   # start in a comparison of two files
 vibe -- -weird.txt      # `--` ends the options
 ```
 
@@ -144,7 +145,7 @@ Stated because you should not have to discover them:
 - Quick Open stops at `files.find_files`, and honours `.gitignore` only when
   `files.respect_gitignore` is on (the default); the fixed skip list still
   applies either way.
-- No stdin input, no read-only mode, no `--diff` flag.
+- No stdin input and no read-only mode.
 - Windows is built and tested in CI but is not yet a supported platform.
 
 ## Development
