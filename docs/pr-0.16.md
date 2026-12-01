@@ -12,7 +12,7 @@ Hardening: save integrity, crash recovery, bounded async work, and honest docs
 ## Body
 
 ```markdown
-Twenty-one commits that make the editor's promises true rather than aspirational.
+Twenty-nine commits that make the editor's promises true rather than aspirational.
 Nothing here adds a feature you did not ask for; the work is in what happens when
 things go wrong.
 
@@ -53,7 +53,7 @@ startup figure that came from a binary predating half this work.
 
 ## Verification
 
-- `cargo test --all-features` — 989 passed, 2 ignored, 0 failed
+- `cargo test --all-features` — 1011 passed, 3 ignored, 0 failed
 - `cargo fmt --all -- --check` — clean
 - `cargo clippy --all-targets --all-features -- -D warnings` — clean
 - `cargo +1.91 check --all-features` — the declared MSRV, checked in CI
@@ -64,8 +64,7 @@ startup figure that came from a binary predating half this work.
 ## Not in this PR
 
 Windows stays unsupported (built in CI, never run for real); the OS pasteboard
-has no test; line commands still collapse multiple carets; Quick Open has no
-`.gitignore` engine; no stdin, read-only mode or `--diff`.
+test is opt-in; no stdin input and no read-only mode.
 ```
 
 ## Merge commit message
@@ -74,12 +73,15 @@ has no test; line commands still collapse multiple carets; Quick Open has no
 Merge branch 'agent/vibe-hardening'
 
 Save integrity, crash recovery, bounded async work, and documentation that
-matches the build. Twenty-one commits, each one behaviour, each with the test
+matches the build. Twenty-nine commits, each one behaviour, each with the test
 that fails if it regresses. See docs/validation.md for the task matrix and
 docs/review-0.16.md for where to look first.
 
-Full suite at merge: 989 passed, 2 ignored, 0 failed. MSRV 1.91. No dependency
-was added beyond making an existing transitive one (rustix) direct.
+Full suite at merge: 1011 passed, 3 ignored, 0 failed. MSRV 1.91.
+
+One dependency was added: `ignore` (with globset, bstr, crossbeam-deque and
+crossbeam-epoch), for `.gitignore` support in Quick Open. `rustix` became a
+direct dependency rather than a transitive one. Nothing else moved.
 ```
 
 ## After the merge

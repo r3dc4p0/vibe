@@ -1,4 +1,4 @@
-# Review guide — `agent/vibe-hardening` (20 commits, 0.16.0)
+# Review guide — `agent/vibe-hardening` (29 commits, 0.16.0)
 
 This is for whoever reviews the branch. It is organised so you can stop reading
 as soon as you have seen enough: the risk table first, then the four commits that
@@ -18,7 +18,7 @@ Nothing here is pushed, tagged or deployed.
 
 ```sh
 git checkout agent/vibe-hardening
-cargo test --all-features            # 989 passed, 2 ignored, 0 failed
+cargo test --all-features            # 1011 passed, 3 ignored, 0 failed
 cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
 ./scripts/measure.sh 5               # startup, ~32 ms median on an M3
@@ -26,7 +26,8 @@ cargo test --test async_save         # the newest and riskiest path
 cargo test --test p0_save_flows --test p0_save_as --test p0_atomic_save
 ```
 
-Then read, in this order: `845ecf3`, `84da0ec`, `655454e`, `21877e5`.
+Then read, in this order: `845ecf3`, `dee62a0`, `06301a8`, `84da0ec`, `655454e`,
+`21877e5`.
 
 ## Risk table
 
@@ -52,6 +53,15 @@ Then read, in this order: `845ecf3`, `84da0ec`, `655454e`, `21877e5`.
 | 18 | `bdaf52e` Honest startup figure | Low | Numbers only |
 | 19 | `845ecf3` Async save | **High** | New thread on the data path |
 | 20 | `2a42788` Async save docs | Low | Prose |
+| 21 | `ca35939` Review guide | Low | This file |
+| 22 | `fb1ba97` PR text | Low | Prose |
+| 23 | `13c1503` Release 0.16.0 | Low | Version strings |
+| 24 | `06301a8` Line commands at every caret | **High** | Changes what six commands do |
+| 25 | `7dbfad4` Save All / Quit All on the worker | Medium | Batch state machine |
+| 26 | `fe602ea` `.gitignore` in Quick Open | Medium | New dependency, new walker |
+| 27 | `f8c4c47` Contrast of every theme + pasteboard test | Low | Palette shades, one ignored test |
+| 28 | `e22743c` `--diff` | Low | Three lines of wiring, one parse rule |
+| 29 | `dee62a0` Recovery centre | **High** | Touches the adoption loop |
 
 ## The four to read properly
 
@@ -128,6 +138,15 @@ warnings; the message timeout applied to errors.
 | `bdaf52e` | Startup figure replaced with what the script measures | — |
 | `845ecf3` | Async save of buffers above 16 MiB | `async_save` 8 |
 | `2a42788` | Manual and architecture notes for the async save | — |
+| `ca35939` | This guide | — |
+| `fb1ba97` | PR and merge text | — |
+| `13c1503` | Version 0.16.0, changelog dated, startup re-measured | `docs` 6 |
+| `06301a8` | Six line commands act on every caret, one undo step | `line_commands` 11 |
+| `7dbfad4` | Save All / Quit All resume across worker writes | `async_save` 11 |
+| `fe602ea` | `.gitignore` via the `ignore` crate, `files.respect_gitignore` | `phase4` 21 |
+| `f8c4c47` | Eight below-AA pairs fixed; pasteboard test (opt-in) | `theme` 8, `clipboard` 7+1 |
+| `e22743c` | `vibe --diff a b` | `cli` 11, `diff` 25 |
+| `dee62a0` | Recovery centre behind `files.recover_prompt` | `recovery` 28 |
 
 ## What this branch does not do
 
@@ -135,7 +154,4 @@ warnings; the message timeout applied to errors.
   recovery paths have never run on Windows.
 - The OS pasteboard is never exercised by tests; only the terminal and internal
   channels are.
-- Only `vibe-contrast` has asserted contrast ratios; dark and light do not.
-- Line commands still collapse multiple carets.
-- Quick Open has no `.gitignore` engine.
-- No stdin input, read-only mode or `--diff` flag.
+- No stdin input and no read-only mode. `--diff` exists.
