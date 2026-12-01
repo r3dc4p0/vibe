@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Vibe — a fast terminal text editor</title>
-<meta name="description" content="Vibe is a modal-free terminal text editor written in Rust. Familiar Ctrl-key shortcuts, 7 ms cold start, 100 MB files, and atomic saves that never corrupt your work.">
+<meta name="description" content="Vibe is a modal-free terminal text editor written in Rust. Familiar Ctrl-key shortcuts, atomic saves that preserve permissions and symlinks, per-process crash recovery, and honest failure reporting.">
 <meta name="theme-color" content="#0e1116">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Vibe — a fast terminal text editor">
-<meta property="og:description" content="Modal-free editing with the shortcuts you already use. Written in Rust. Opens in 7 ms and never loses your work.">
+<meta property="og:description" content="Modal-free editing with the shortcuts you already use. Written in Rust. Saves are atomic, unsaved text is snapshotted, and a failure is reported as a failure.">
 <meta property="og:url" content="https://r3dc4p0.github.io/vibe/">
 <meta property="og:image" content="https://r3dc4p0.github.io/vibe/og.png">
 <meta property="og:image:width" content="1200">
@@ -740,6 +740,7 @@
       <a href="#features">Features</a>
       <a href="#keys" class="hide-sm">Keys</a>
       <a href="#install">Install</a>
+      <a href="manual.html">Manual</a>
       <a href="https://github.com/r3dc4p0/vibe">GitHub&nbsp;&#8599;</a>
       <span class="badge">v0.15.1</span>
     </nav>
@@ -758,11 +759,11 @@
         <strong>Ctrl+Z</strong>&nbsp;undoes &mdash; the rest you already know.
       </p>
       <p class="meta">
-        Rust<span>&middot;</span>MIT licensed<span>&middot;</span>single static binary<span>&middot;</span>no runtime dependencies
+        Rust<span>&middot;</span>MIT licensed<span>&middot;</span>single binary<span>&middot;</span>no runtime dependencies<span>&middot;</span>no telemetry
       </p>
       <div class="cta-row">
         <a class="btn btn-primary" href="#install">Get started</a>
-        <a class="btn btn-ghost" href="https://github.com/r3dc4p0/vibe">View source</a>
+        <a class="btn btn-ghost" href="manual.html">Read the manual</a>
       </div>
       <p class="meta" style="margin-bottom:0">
         Pre-release &mdash; v0.15.1
@@ -841,7 +842,7 @@
       <div class="grid">
         <article class="card">
           <h3>Opens before you blink</h3>
-          <p>7&nbsp;ms from process start to first frame. A rope buffer with O(1) snapshots keeps typing at <span class="inline-code">0.3&nbsp;&micro;s</span> per keystroke, even in a 1&nbsp;MiB file.</p>
+          <p>9.7&nbsp;ms from process spawn to first frame, measured end to end with <span class="inline-code">scripts/measure.sh</span> &mdash; spawn, dynamic linking and one frame, because that is what you wait for. A rope buffer with O(1) snapshots keeps typing at <span class="inline-code">0.3&nbsp;&micro;s</span> per keystroke, even in a 1&nbsp;MiB file.</p>
         </article>
 
         <article class="card">
@@ -856,7 +857,7 @@
 
         <article class="card">
           <h3>100 MB without stalling</h3>
-          <p>Streaming search scans 100&nbsp;MB in 23&nbsp;ms. Rendering only touches the visible lines, so scrolling a huge log stays smooth &mdash; and word wrap (<span class="inline-code">Alt+W</span>) is measured for the rows on screen, never the file. A 2&nbsp;GB file opens in 1.2&nbsp;s behind a panel that counts the bytes it has actually read.</p>
+          <p>Streaming search scans 100&nbsp;MB in 23&nbsp;ms. Rendering only touches the visible lines, so scrolling a huge log stays smooth &mdash; and word wrap (<span class="inline-code">Alt+W</span>) is measured for the rows on screen, never the file. Files above 4&nbsp;MiB load on a worker thread behind a panel that counts the bytes it has actually read, so the window keeps painting while a large file arrives.</p>
         </article>
 
         <article class="card">
@@ -915,8 +916,8 @@
   <section style="padding:0">
     <div class="wrap" style="max-width:1180px">
       <div class="numbers" style="border-radius:10px; border-left:1px solid var(--line-soft); border-right:1px solid var(--line-soft); overflow:hidden">
-        <div class="stat"><div class="val"><em>7</em> ms</div><div class="lbl">cold start</div></div>
-        <div class="stat"><div class="val"><em>0.4</em> ms</div><div class="lbl">open a 1 MiB file</div></div>
+        <div class="stat"><div class="val"><em>9.7</em> ms</div><div class="lbl">cold start</div></div>
+        <div class="stat"><div class="val"><em>1.3</em> ms</div><div class="lbl">open a 1 MiB file</div></div>
         <div class="stat"><div class="val"><em>23</em> ms</div><div class="lbl">scan 100 MiB</div></div>
         <div class="stat"><div class="val"><em>70</em> &micro;s</div><div class="lbl">render a frame</div></div>
       </div>
@@ -973,7 +974,7 @@
       <div class="sec-head center">
         <p class="eyebrow">Get started</p>
         <h2>Build it in one command</h2>
-        <p>Vibe is not on crates.io yet. Clone it and install from source &mdash; you need Rust 1.82 or newer.</p>
+        <p>Vibe is not on crates.io yet. Clone it and install from source &mdash; you need Rust 1.91 or newer.</p>
       </div>
 
       <div class="install-box">

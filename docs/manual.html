@@ -1,0 +1,604 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vibe — User Manual</title>
+<meta name="description" content="The Vibe user manual: installation, editing, files and saves, search, comparison, recovery, configuration, terminal compatibility and troubleshooting.">
+<meta name="theme-color" content="#0e1116">
+<link rel="canonical" href="https://r3dc4p0.github.io/vibe/manual.html">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='497 207 414 414'%3E%3Crect x='497' y='207' width='414' height='414' rx='96' fill='%2314171e'/%3E%3Cpath d='M517 237 L633 237 L701.5 397.6 L775 237 L891 237 L752 516 L655 516 Z' fill='%238F8CE7' transform='translate(0 37.5)'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --bg: #0e1116;
+    --panel: #14171e;
+    --line: #232a35;
+    --fg: #d7dce5;
+    --fg-dim: #9aa3b2;
+    --accent: #8F8CE7;
+    --blue: #8cc2e0;
+    --green: #9ccb8c;
+    --mark: #c8a05a;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
+    --maxw: 1180px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--sans);
+    font-size: 16px;
+    line-height: 1.65;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--blue); text-decoration: none; }
+  a:hover { text-decoration: underline; text-underline-offset: 3px; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+  .skip {
+    position: absolute; left: -9999px; top: 0;
+    background: var(--accent); color: #12151b; padding: 10px 16px; font-weight: 600; z-index: 99;
+  }
+  .skip:focus { left: 12px; top: 12px; }
+  header.top {
+    border-bottom: 1px solid var(--line);
+    background: rgba(14, 17, 22, 0.92);
+    position: sticky; top: 0; z-index: 20;
+    backdrop-filter: blur(8px);
+  }
+  .bar {
+    max-width: var(--maxw); margin: 0 auto; padding: 12px 24px;
+    display: flex; align-items: center; gap: 18px; flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 650; color: var(--fg); }
+  .bar nav { display: flex; gap: 16px; margin-left: auto; font-size: 14px; }
+  .bar nav a { color: var(--fg-dim); }
+  .bar nav a:hover { color: var(--fg); }
+  .layout {
+    max-width: var(--maxw); margin: 0 auto; padding: 32px 24px 96px;
+    display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 48px;
+  }
+  @media (max-width: 880px) {
+    .layout { grid-template-columns: 1fr; gap: 24px; }
+    .toc { position: static !important; max-height: none !important; }
+  }
+  .toc {
+    position: sticky; top: 76px; align-self: start;
+    max-height: calc(100vh - 100px); overflow-y: auto;
+    font-size: 14px; border-left: 1px solid var(--line); padding-left: 16px;
+  }
+  .toc h2 {
+    font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase;
+    color: var(--fg-dim); margin: 0 0 10px; font-weight: 600;
+  }
+  .toc ol { list-style: none; margin: 0; padding: 0; }
+  .toc li { margin: 5px 0; }
+  .toc a { color: var(--fg-dim); }
+  .toc a:hover { color: var(--fg); text-decoration: none; }
+  main { min-width: 0; }
+  h1 { font-size: 34px; line-height: 1.2; margin: 0 0 8px; letter-spacing: -0.02em; }
+  .lede { color: var(--fg-dim); margin: 0 0 32px; font-size: 17px; }
+  h2 {
+    font-size: 23px; margin: 48px 0 12px; padding-top: 12px;
+    border-top: 1px solid var(--line); letter-spacing: -0.01em;
+  }
+  h3 { font-size: 17px; margin: 28px 0 8px; }
+  p, li { color: var(--fg); }
+  ul, ol { padding-left: 22px; }
+  li { margin: 5px 0; }
+  code, kbd {
+    font-family: var(--mono); font-size: 0.9em;
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 5px; padding: 1px 5px;
+  }
+  kbd { color: var(--fg); white-space: nowrap; }
+  pre {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    padding: 14px 16px; overflow-x: auto; font-family: var(--mono); font-size: 13.5px;
+    line-height: 1.55;
+  }
+  pre code { background: none; border: 0; padding: 0; }
+  table { width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 15px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--fg-dim); font-weight: 600; font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; }
+  .note {
+    border-left: 3px solid var(--mark); background: var(--panel);
+    padding: 12px 16px; border-radius: 0 8px 8px 0; margin: 18px 0;
+  }
+  .note strong { color: var(--mark); }
+  .ok { color: var(--green); }
+  footer {
+    border-top: 1px solid var(--line); color: var(--fg-dim); font-size: 14px;
+  }
+  footer .bar { justify-content: space-between; }
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <div class="bar">
+    <a class="brand" href="./index.html">
+      <img src="logo-v.svg" alt="" width="24" height="18"> Vibe
+    </a>
+    <nav aria-label="Primary">
+      <a href="./index.html">Home</a>
+      <a href="./index.html#install">Install</a>
+      <a href="https://github.com/r3dc4p0/vibe">GitHub&nbsp;&#8599;</a>
+    </nav>
+  </div>
+</header>
+
+<div class="layout">
+  <nav class="toc" aria-label="Manual contents">
+    <h2>Contents</h2>
+    <ol>
+      <li><a href="#install">1. Installation</a></li>
+      <li><a href="#first-run">2. First run and essential keys</a></li>
+      <li><a href="#files">3. Files, tabs and saving</a></li>
+      <li><a href="#encodings">4. Encodings and line endings</a></li>
+      <li><a href="#search">5. Search, replace and multicursor</a></li>
+      <li><a href="#panes">6. Splits and comparison</a></li>
+      <li><a href="#bookmarks">7. Bookmarks and folds</a></li>
+      <li><a href="#commands">8. Commands and key bindings</a></li>
+      <li><a href="#config">9. Configuration and themes</a></li>
+      <li><a href="#terminal">10. Terminals, mouse and clipboard</a></li>
+      <li><a href="#recovery">11. Recovery, privacy and guarantees</a></li>
+      <li><a href="#large-files">12. Large files and performance</a></li>
+      <li><a href="#troubleshooting">13. Troubleshooting</a></li>
+      <li><a href="#contributing">14. Architecture and contributing</a></li>
+      <li><a href="#limits">15. Roadmap and current limits</a></li>
+    </ol>
+  </nav>
+
+  <main id="main">
+    <h1>Vibe user manual</h1>
+    <p class="lede">
+      Everything the editor does, in the order you are likely to need it. If you
+      only read one section, read <a href="#files">Files, tabs and saving</a> — it
+      is where the promises about your data are made.
+    </p>
+
+    <h2 id="install">1. Installation</h2>
+    <p>
+      Vibe is built from source today. There are no packages yet, and no prebuilt
+      binaries are published; anything that claims otherwise is not this project.
+    </p>
+    <pre><code>git clone https://github.com/r3dc4p0/vibe
+cd vibe
+cargo install --path .        # puts `vibe` in ~/.cargo/bin</code></pre>
+    <p>
+      You need a Rust toolchain, 1.91 or newer — that floor comes from the current
+dependency versions rather than from the source, and is checked in CI. On macOS and Linux the binary is
+      a single executable that links against the system C library; it is not a
+      fully static binary and does not claim to be. It reads no files outside your
+      configuration, data directory and the files you open.
+    </p>
+    <p>To use it as your editor for other programs:</p>
+    <pre><code>export EDITOR=vibe
+export VISUAL=vibe
+git config --global core.editor vibe</code></pre>
+    <div class="note">
+      <strong>Editor integration:</strong> <code>git commit</code> and
+      <code>sudoedit</code> work with <code>EDITOR=vibe</code> because Vibe stays in
+      the foreground, waits for the terminal and exits when you quit. It has no
+      <code>--wait</code> flag and does not need one — it never forks into the
+      background. Passing <code>--wait</code> is an error, not a no-op, so a
+      script that relies on it should drop it.
+    </div>
+
+    <h2 id="first-run">2. First run and essential keys</h2>
+    <p>
+      There is no modal state and nothing to configure. <code>vibe</code> opens an
+      empty buffer; <code>vibe path</code> opens the file, creating it on first
+      save if it does not exist.
+    </p>
+    <pre><code>vibe                      # empty buffer
+vibe notes.md             # open a file
+vibe a.rs b.rs            # open several, in order
+vibe +42 src/main.rs      # line 42
+vibe +42:8 src/main.rs    # line 42, column 8
+vibe --line 42 a.rs b.rs  # the same line in every file
+vibe -- -weird-name.txt   # `--` ends the options</code></pre>
+    <table>
+      <thead><tr><th>Key</th><th>Action</th></tr></thead>
+      <tbody>
+        <tr><td><kbd>Ctrl+S</kbd> / <kbd>Ctrl+Shift+S</kbd></td><td>Save / Save As</td></tr>
+        <tr><td><kbd>Ctrl+O</kbd> / <kbd>Ctrl+N</kbd> / <kbd>Ctrl+W</kbd></td><td>Open / new buffer / close buffer</td></tr>
+        <tr><td><kbd>Ctrl+P</kbd> / <kbd>Ctrl+Shift+P</kbd></td><td>Quick open a file / command palette</td></tr>
+        <tr><td><kbd>Ctrl+F</kbd> / <kbd>Ctrl+H</kbd> / <kbd>F3</kbd></td><td>Find / replace / find next</td></tr>
+        <tr><td><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Y</kbd></td><td>Undo / redo</td></tr>
+        <tr><td><kbd>Ctrl+G</kbd></td><td>Go to line</td></tr>
+        <tr><td><kbd>Ctrl+Tab</kbd></td><td>Next buffer</td></tr>
+        <tr><td><kbd>F1</kbd> / <kbd>F2</kbd></td><td>Shortcuts / which keys actually reach Vibe</td></tr>
+        <tr><td><kbd>Ctrl+Q</kbd></td><td>Quit (asks about unsaved buffers)</td></tr>
+      </tbody>
+    </table>
+
+    <h2 id="files">3. Files, tabs and saving</h2>
+    <h3>Saving</h3>
+    <p>
+      A save writes a temporary file next to the target, flushes it, copies the
+      original's permissions, owner, group and (where the platform has them) ACLs
+      and extended attributes, and then renames it over the original. A crash
+      during the write leaves the original file exactly as it was.
+    </p>
+    <ul>
+      <li>A file with more than one hard link is <em>refused</em> rather than silently broken into two files.</li>
+      <li>A symlink is followed and the link survives; the target is what gets replaced.</li>
+      <li>A new file is created private (0600) and then given its intended mode, so there is no window where its contents are readable by others.</li>
+      <li>If a durability step fails (flush, sync, rename), the save is reported as failed. Vibe does not say "saved" when it cannot prove the bytes reached the disk.</li>
+    </ul>
+
+    <h3>Save As</h3>
+    <p>
+      <kbd>Ctrl+Shift+S</kbd> asks before replacing an existing file, and Cancel is
+      the default answer. The buffer's path, encoding and watcher are only
+      retargeted after the write has completely succeeded: a failed Save As leaves
+      the original path, the original file and your unsaved text untouched.
+    </p>
+    <p>
+      Saving to the file you already have open is an ordinary save, not a
+      self-conflict — including through a different spelling of the same path.
+    </p>
+
+    <h3>Save All and quitting</h3>
+    <p>
+      Save All saves every modified buffer and stops at the first one that needs a
+      decision — an unnamed buffer, an external change, a cancel — naming it in the
+      message instead of pretending the rest succeeded. Quit All always saves: it
+      never exits with unsaved work, even when <code>confirm_unsaved = false</code>
+      turns the ordinary Quit prompt off.
+    </p>
+
+    <h3>Files changing underneath you</h3>
+    <p>
+      Every open file is watched. If another program writes to a file you have not
+      modified, the buffer reloads and keeps its cursor and scroll position. If you
+      <em>have</em> modified it, nothing is overwritten: the buffer is flagged
+      <code>changed on disk</code> and the next save asks. The conflict dialog
+      offers Overwrite, Reload, Compare and Cancel, with Cancel selected; Compare
+      opens a read-only side-by-side view of your text against the disk, so the
+      decision is made by looking rather than by guessing.
+    </p>
+    <p>
+      A deleted file is a change too. Saving recreates it only if you say so; until
+      then your text stays in the buffer.
+    </p>
+
+    <h3>Tabs</h3>
+    <p>
+      One tab per open buffer, with the modified marker. When the strip overflows,
+      it scrolls to keep the <em>active</em> tab visible and shows
+      <code>…N</code> for the tabs hidden on either side. Click a tab to switch to
+      it; click the divider to the left of a tab to select it as well.
+    </p>
+
+    <h2 id="encodings">4. Encodings and line endings</h2>
+    <ul>
+      <li>UTF-8, UTF-16LE and UTF-16BE, with or without a BOM. The BOM is remembered and written back.</li>
+      <li>LF, CRLF and lone CR are detected and written back the way the file had them.</li>
+      <li>A file with mixed CR and LF is normalised in memory and reported in a message — the alternative is mysterious blank lines or a silent rewrite.</li>
+      <li>Binary files (invalid UTF-8 with no UTF-16 signature) are refused rather than mangled.</li>
+      <li>Encoding and EOL travel with the buffer through Save As and through crash recovery.</li>
+    </ul>
+
+    <h2 id="search">5. Search, replace and multicursor</h2>
+    <p>
+      <kbd>Ctrl+F</kbd> searches as you type. Toggles cover case sensitivity, whole
+      words and regular expressions; matches are highlighted and the current one is
+      marked differently. In a large file the first pass answers immediately and the
+      rest is scanned in the background, so typing never waits for the whole file.
+    </p>
+    <h3>Replace</h3>
+    <p>
+      <kbd>Ctrl+H</kbd> adds a replacement field. Replace All applies one undoable
+      edit. If the match set cannot be proven complete — the scan hit its cap — it
+      makes <strong>no edits at all</strong>, keeps your search, and says so. A
+      partial replacement reported as success is the one outcome it refuses.
+    </p>
+    <h3>Multicursor</h3>
+    <ul>
+      <li><kbd>Ctrl+Shift+Up</kbd>/<kbd>Down</kbd> stack a caret above or below.</li>
+      <li><kbd>Ctrl+D</kbd> adds a caret at the next occurrence of the selection.</li>
+      <li><kbd>Alt+Click</kbd> places one with the mouse.</li>
+      <li>Typing, deleting and newlines apply to every caret; one undo step covers the batch.</li>
+    </ul>
+    <div class="note">
+      <strong>Known limit:</strong> line commands (duplicate, delete, move, comment,
+      indent, trim) act on the primary caret and collapse the others. This is
+      listed in §15 rather than left to be discovered.
+    </div>
+
+    <h2 id="panes">6. Splits and comparison</h2>
+    <p>
+      <kbd>Ctrl+\</kbd> splits the editing area into two panes over the same
+      document, each with its own scroll position and cursor. Focus moves with
+      <kbd>Ctrl+Left</kbd>/<kbd>Right</kbd> or a click.
+    </p>
+    <p>
+      <kbd>Alt+D</kbd> compares the current buffer with another file, line by line,
+      in the same two panes. <code>]</code> and <code>[</code> step through changes.
+      <strong>The comparison is read-only</strong>: every command that could edit,
+      save, close or replace one of the two documents is refused with a message
+      saying so, and an external change to either file is flagged rather than
+      reloaded. Close it with <kbd>Esc</kbd> and edit as usual.
+    </p>
+
+    <h2 id="bookmarks">7. Bookmarks and folds</h2>
+    <h3>Bookmarks</h3>
+    <p>
+      Double-click a line-number cell to name a line. The bookmark panel
+      (<kbd>Ctrl+Shift+B</kbd>) lists bookmarks across all open buffers, and its
+      captions are editable. <em>Toggle Bookmark on This Line</em> is in the command
+      palette and has no default chord, so it cannot collide with a terminal
+      shortcut. Bookmarks are session state: they are not written to the file and
+      do not make a buffer look modified.
+    </p>
+    <h3>Folds</h3>
+    <p>
+      <kbd>Alt+F</kbd> folds the indentation block under the cursor, or exactly the
+      lines you selected. <kbd>Ctrl+Shift+F</kbd> folds everything,
+      <kbd>Ctrl+Shift+E</kbd> opens everything. A folded block is one row with a
+      <code>▸</code> and a <code>⋯ n</code> count; clicking either opens it. Folds
+      follow the text as you edit, are never saved, and never mark the file
+      modified.
+    </p>
+
+    <h2 id="commands">8. Commands and key bindings</h2>
+    <p>
+      Every action is a command with a stable id, reachable from
+      <kbd>Ctrl+Shift+P</kbd> whether or not it has a key. The palette says when a
+      command is unavailable and why — "close the comparison first (Esc)", for
+      instance — instead of running it and doing nothing.
+    </p>
+    <pre><code>vibe --list-keys      # every command and its current binding
+vibe --key-report     # which of them this terminal can actually deliver</code></pre>
+    <p>
+      The complete list with ids lives in the repository at
+      <a href="https://github.com/r3dc4p0/vibe/blob/main/docs/commands.md">docs/commands.md</a>,
+      and <code>vibe --list-keys</code> prints the table for your own configuration.
+    </p>
+
+    <h2 id="config">9. Configuration and themes</h2>
+    <p>Configuration is optional. The file is read from:</p>
+    <ul>
+      <li>Linux and other Unix: <code>$XDG_CONFIG_HOME/vibe/config.toml</code>, else <code>~/.config/vibe/config.toml</code></li>
+      <li>macOS: <code>~/Library/Application Support/vibe/config.toml</code></li>
+    </ul>
+    <pre><code>[editor]
+tab_width = 4
+use_spaces = true
+auto_indent = true
+detect_indent = true
+word_wrap = false
+max_undo_entries = 5000     # minimum 10
+max_undo_mb = 64
+confirm_unsaved = true
+
+[ui]
+theme = "vibe-dark"          # or "vibe-light", "vibe-contrast"
+style = "pixel"              # or "cell"
+mouse = true
+message_timeout_ms = 4000
+
+[files]
+trim_trailing_whitespace = false
+ensure_final_newline = false
+warn_external_change = true
+watch_external_changes = true
+recover_unsaved = true
+recent_files = 20
+find_files = 50000           # Quick Open indexing budget
+# find_root = "."
+
+[keys]
+"f5" = "file.reload"
+
+[colors]
+accent = "#c8a05a"           # or any of the 16 ANSI names
+comment = "lightblue"</code></pre>
+    <h3>What happens when the file is wrong</h3>
+    <ul>
+      <li>A broken section does not reset the rest: an error in <code>[editor]</code> leaves <code>[keys]</code>, <code>[colors]</code> and <code>[ui]</code> in force.</li>
+      <li>Unknown sections and unknown keys are reported by name, not ignored in silence.</li>
+      <li>Out-of-range values are clamped and the clamping is reported.</li>
+      <li><code>vibe --print-config</code> prints the effective configuration, writes the warnings to stderr and exits 2 if there were any.</li>
+    </ul>
+    <h3>Themes</h3>
+    <p>
+      <code>vibe-dark</code>, <code>vibe-light</code>, and <code>vibe-contrast</code> — a
+      palette built for legibility: body text at 7:1 contrast or better on its
+      surface, secondary text at 4.5:1, with the ratios computed from the actual
+      colours in the test suite. Individual colours can be overridden in
+      <code>[colors]</code> with <code>#rrggbb</code> or one of the sixteen ANSI
+      names (<code>black</code> … <code>white</code>, <code>lightred</code> …
+      <code>brightwhite</code>).
+    </p>
+
+    <h2 id="terminal">10. Terminals, mouse and clipboard</h2>
+    <h3>Keys the terminal takes first</h3>
+    <p>
+      Some chords never reach any application: the terminal, tmux or the window
+      manager handles them. Vibe cannot detect a key that was never sent, so it
+      offers two answers:
+    </p>
+    <ul>
+      <li><kbd>Ctrl+K</kbd> then the key you meant, with modifiers dropped:
+        <kbd>Ctrl+K f</kbd> for <code>Alt+F</code>, <kbd>Ctrl+K F</kbd> for
+        <code>Ctrl+Shift+F</code>.</li>
+      <li><kbd>F2</kbd> shows which bindings this host takes or merges, and echoes
+        each key as it arrives — the one measurement in a report that is otherwise
+        inference.</li>
+    </ul>
+    <p>
+      The Kitty keyboard protocol is enabled automatically on terminals known to
+      support it, and can be forced with <code>[terminal] keyboard_enhancement = "on"</code>.
+      Forcing it on a terminal that does not implement it makes that terminal print
+      escape codes, so <code>auto</code> is the right setting unless you know
+      otherwise.
+    </p>
+    <h3>Mouse</h3>
+    <p>
+      Wheel scrolls, click places the cursor, double-click selects a word, drag
+      selects. Tabs, hint-bar buttons, palette rows, bookmark entries and fold
+      summaries are all clickable. Every one of them has a keyboard equivalent.
+    </p>
+    <h3>Clipboard</h3>
+    <p>
+      <code>[editor] clipboard = "auto"</code> uses the system pasteboard when there
+      is one and falls back to OSC 52 — the only route that reaches your own
+      machine over SSH, tmux or a container. <code>"system"</code> forces the
+      pasteboard, <code>"terminal"</code> forces OSC 52, <code>"internal"</code>
+      keeps copies inside the editor. The editor always keeps its own copy, so
+      pasting inside Vibe works whatever the terminal supports. Over SSH, whether
+      OSC 52 actually arrives depends on your terminal; if it does not, the message
+      says the copy was internal.
+    </p>
+
+    <h2 id="recovery">11. Recovery, privacy and guarantees</h2>
+    <p>
+      Unsaved buffers are snapshotted about a second after they stop changing, into
+      a private directory: <code>0700</code> directories and <code>0600</code> files
+      on Unix. Each running instance gets its own session namespace, guarded by an
+      advisory lock, so two editors cannot overwrite each other's only copy.
+    </p>
+    <ul>
+      <li>A clean exit deletes only its own snapshots.</li>
+      <li>An abnormal exit (crash, <code>SIGKILL</code>, closed terminal) leaves them, and the next start offers them back as dirty buffers with their cursor, encoding, EOL and BOM.</li>
+      <li>Snapshots belonging to a live instance are never consumed.</li>
+      <li>A snapshot from an unknown or newer schema version is set aside and reported, not deleted.</li>
+    </ul>
+    <div class="note">
+      <strong>What is guaranteed, precisely:</strong> a save either replaces the
+      file completely or leaves it as it was; a crash cannot corrupt a file being
+      saved; unsaved text is snapshotted within about a second of your last edit.
+      <strong>What is not guaranteed:</strong> that no edit can ever be lost. An
+      edit made in the second before a hard power loss, a disk that accepts a write
+      and loses it, or a snapshot directory that cannot be written at all are all
+      outside what an editor can promise. When a snapshot cannot be written, Vibe
+      says so instead of staying quiet.
+    </div>
+    <p>
+      Nothing is sent anywhere. There is no telemetry, no network code, and the
+      only files touched are your configuration, your data directory and the
+      documents you open. Logs go to the data directory and are off with
+      <code>--no-log</code>.
+    </p>
+
+    <h2 id="large-files">12. Large files and performance</h2>
+    <p>
+      Text lives in a rope, so inserting a character does not copy the file. Files
+      above 4 MiB open on a worker thread behind a panel that counts the bytes it
+      has actually read; up to four loads run at once, and opening the same file
+      twice joins the load already in flight instead of reading it again.
+    </p>
+    <p>
+      Measured on an Apple M3 running macOS 27, release build. The startup figure
+      is the whole process — spawn, dynamic linking, one frame — because that is
+      what you wait for; reproduce it with <code>./scripts/measure.sh</code>.
+    </p>
+    <table>
+      <thead><tr><th>Operation</th><th>Measured</th><th>Method</th></tr></thead>
+      <tbody>
+        <tr><td>Cold start to first frame</td><td>9.7 ms median</td><td><code>scripts/measure.sh</code>, 15 runs, warm cache</td></tr>
+        <tr><td>Open 1 MiB</td><td>1.3 ms</td><td><code>cargo bench</code>, read + decode + EOL detection</td></tr>
+        <tr><td>Open 100 MiB</td><td>136 ms</td><td><code>cargo bench</code></td></tr>
+        <tr><td>Full scan of 100 MiB, no match</td><td>23 ms</td><td><code>cargo bench</code></td></tr>
+        <tr><td>Typing, 1 MiB buffer</td><td>0.3 µs/keystroke</td><td><code>cargo bench</code></td></tr>
+        <tr><td>Full frame, 120×24</td><td>70 µs</td><td><code>cargo bench</code></td></tr>
+      </tbody>
+    </table>
+    <p>
+      Numbers move with hardware, and a figure without its method is a claim rather
+      than a measurement. <a href="https://github.com/r3dc4p0/vibe/blob/main/docs/performance.md">docs/performance.md</a>
+      records the machine, the toolchain and the sample counts behind each one.
+    </p>
+    <p>
+      <strong>Known limits:</strong> saving and reloading still run on the input
+      thread, so a save of a multi-hundred-megabyte buffer briefly stops typing.
+      Highlighting a line far below a cold cache starts from a normal state and may
+      colour a multi-line construct approximately until you scroll back through it.
+    </p>
+
+    <h2 id="troubleshooting">13. Troubleshooting</h2>
+    <table>
+      <thead><tr><th>Symptom</th><th>What to do</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>A shortcut does nothing</td>
+          <td>Press <kbd>F2</kbd>: it names the host, the chords it takes or merges, and echoes the next key you press. Then try <kbd>Ctrl+K</kbd> followed by the key.</td>
+        </tr>
+        <tr>
+          <td>Escape codes appear when a key is pressed</td>
+          <td>The keyboard protocol was forced on for a terminal that does not support it. Set <code>[terminal] keyboard_enhancement = "auto"</code>.</td>
+        </tr>
+        <tr>
+          <td>The screen is left in a strange state after a crash</td>
+          <td>Vibe restores the terminal on panics and signals. If a hard kill prevented that, <code>reset</code> or <code>stty sane</code> restores it; the unsaved buffers are still in the recovery directory.</td>
+        </tr>
+        <tr>
+          <td>Configuration seems ignored</td>
+          <td>Run <code>vibe --print-config</code>: it prints the effective values and any warnings on stderr, and exits 2 when there were problems.</td>
+        </tr>
+        <tr>
+          <td>Quick Open shows no files</td>
+          <td>The index is built in the background and the picker says "Indexing files…" until it lands. If it says the cap was reached, raise <code>files.find_files</code> or set <code>files.find_root</code>.</td>
+        </tr>
+        <tr>
+          <td>A message vanished too quickly</td>
+          <td>Informational messages expire; warnings and errors do not. Open <em>Show Messages</em> from the palette for the full history of the session.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2 id="contributing">14. Architecture and contributing</h2>
+    <p>
+      Terminal event → <code>input::translate</code> → <code>Action</code> →
+      <code>App::execute</code> → <code>Document</code>. <code>App</code> is the only
+      place an intent becomes a mutation, and the renderer never mutates anything.
+      Text lives behind a <code>TextStorage</code> trait.
+    </p>
+    <pre><code>cargo fmt --all -- --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test --all-features
+cargo bench</code></pre>
+    <p>
+      Adding a command is a three-step change documented in
+      <a href="https://github.com/r3dc4p0/vibe/blob/main/docs/extending.md">docs/extending.md</a>;
+      <a href="https://github.com/r3dc4p0/vibe/blob/main/docs/architecture.md">docs/architecture.md</a>
+      explains why each subsystem is shaped the way it is, and
+      <a href="https://github.com/r3dc4p0/vibe/blob/main/CONTRIBUTING.md">CONTRIBUTING.md</a>
+      covers the test conventions. There is no plugin API: extension means a patch.
+    </p>
+
+    <h2 id="limits">15. Roadmap and current limits</h2>
+    <p>Stated plainly, because a limit you discover yourself is worse than one you were told about.</p>
+    <ul>
+      <li><strong>No language server, no git integration, no plugin API.</strong> No diagnostics, completion, go-to-definition or gutter marks for changed lines.</li>
+      <li><strong>Line commands act on the primary caret.</strong> Duplicate, delete, move, comment, indent and trim collapse multiple carets; typing and deleting do not.</li>
+      <li><strong>Highlighting is a line lexer, not a parser.</strong> Unusual constructs (raw strings, nested comments) can be coloured wrongly; the text is never affected.</li>
+      <li><strong>Regex search is not incremental</strong> on very large files.</li>
+      <li><strong>Saves are synchronous.</strong> A very large save blocks input until it finishes.</li>
+      <li><strong>Quick Open has no <code>.gitignore</code> engine.</strong> It skips a fixed list of VCS and build directories and stops at <code>files.find_files</code>; generated files outside those names will appear.</li>
+      <li><strong>No stdin input, no read-only mode, no <code>--diff</code> flag.</strong> Comparison is started from inside the editor, where it can be closed again.</li>
+      <li><strong>Windows is built and tested in CI but is not a supported platform yet.</strong> File replacement and recovery use platform-specific paths that have not seen real use.</li>
+    </ul>
+    <p>
+      The longer roadmap is in
+      <a href="https://github.com/r3dc4p0/vibe/blob/main/docs/roadmap.md">docs/roadmap.md</a>.
+      Next in line: line transforms that respect multiple carets, incremental
+      regex search, and a recovery centre that lists sessions before restoring them.
+    </p>
+  </main>
+</div>
+
+<footer>
+  <div class="bar">
+    <span>Vibe — MIT licensed. This manual describes the build in the repository, not a future release.</span>
+    <span><a href="./index.html">Home</a> · <a href="https://github.com/r3dc4p0/vibe">Source</a></span>
+  </div>
+</footer>
+</body>
+</html>
