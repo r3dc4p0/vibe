@@ -191,7 +191,7 @@ impl Theme {
             fg: Color::Rgb(0xd7, 0xdb, 0xe3),
             dim: Color::Rgb(0x7c, 0x86, 0x96),
 
-            gutter_fg: Color::Rgb(0x4a, 0x51, 0x60),
+            gutter_fg: Color::Rgb(0x60, 0x69, 0x80),
             gutter_active_fg: Color::Rgb(0xc8, 0xa0, 0x5a),
             gutter_bg: Color::Rgb(0x14, 0x17, 0x1e),
 
@@ -259,7 +259,7 @@ impl Theme {
                 function: Color::Rgb(0x8f, 0xbc, 0xc8),
                 string: Color::Rgb(0x9e, 0xc4, 0x7a),
                 number: Color::Rgb(0xd8, 0xa8, 0x4f),
-                comment: Color::Rgb(0x5c, 0x67, 0x78),
+                comment: Color::Rgb(0x7c, 0x86, 0x96),
                 operator: Color::Rgb(0xa8, 0xb0, 0xc0),
                 punctuation: Color::Rgb(0x8b, 0x93, 0xa5),
                 attribute: Color::Rgb(0xd7, 0xdb, 0xe3),
@@ -276,9 +276,9 @@ impl Theme {
 
             bg: Color::Rgb(0xfa, 0xfa, 0xf7),
             fg: Color::Rgb(0x2b, 0x30, 0x38),
-            dim: Color::Rgb(0x8a, 0x90, 0x9a),
+            dim: Color::Rgb(0x6b, 0x72, 0x80),
 
-            gutter_fg: Color::Rgb(0xb2, 0xb8, 0xc2),
+            gutter_fg: Color::Rgb(0x8a, 0x90, 0x9a),
             gutter_active_fg: Color::Rgb(0x9a, 0x6b, 0x1e),
             gutter_bg: Color::Rgb(0xfa, 0xfa, 0xf7),
 
@@ -289,7 +289,7 @@ impl Theme {
             tab_active_bg: Color::Rgb(0xfa, 0xfa, 0xf7),
             tab_active_fg: Color::Rgb(0x1a, 0x1d, 0x22),
             tab_inactive_bg: Color::Rgb(0xe2, 0xe2, 0xdc),
-            tab_inactive_fg: Color::Rgb(0x8a, 0x90, 0x9a),
+            tab_inactive_fg: Color::Rgb(0x5c, 0x62, 0x6c),
 
             statusbar_bg: Color::Rgb(0xe9, 0xe9, 0xe3),
             statusbar_fg: Color::Rgb(0x4a, 0x50, 0x5a),
@@ -298,7 +298,7 @@ impl Theme {
             pill_bg: Color::Rgb(0xe2, 0xe2, 0xdb),
 
             hint_bg: Color::Rgb(0xdc, 0xdc, 0xd6),
-            hint_fg: Color::Rgb(0x6b, 0x72, 0x80),
+            hint_fg: Color::Rgb(0x57, 0x5d, 0x67),
 
             selection_bg: Color::Rgb(0xd6, 0xe4, 0xf5),
             selection_fg: Color::Rgb(0x1a, 0x1d, 0x22),
@@ -319,7 +319,7 @@ impl Theme {
             overlay_title: Color::Rgb(0x1f, 0x6f, 0x96),
 
             error: Color::Rgb(0xb3, 0x2d, 0x3a),
-            warn: Color::Rgb(0x9a, 0x6b, 0x1e),
+            warn: Color::Rgb(0x8f, 0x62, 0x19),
             info: Color::Rgb(0x1f, 0x6f, 0x96),
             success: Color::Rgb(0x2f, 0x7a, 0x4f),
 
@@ -337,7 +337,7 @@ impl Theme {
                 function: Color::Rgb(0x2f, 0x6f, 0x7a),
                 string: Color::Rgb(0x3f, 0x7a, 0x2f),
                 number: Color::Rgb(0x9a, 0x6b, 0x1e),
-                comment: Color::Rgb(0x8a, 0x90, 0x9a),
+                comment: Color::Rgb(0x6b, 0x72, 0x80),
                 operator: Color::Rgb(0x4a, 0x50, 0x5a),
                 punctuation: Color::Rgb(0x6a, 0x70, 0x7a),
                 attribute: Color::Rgb(0x2b, 0x30, 0x38),
@@ -649,6 +649,56 @@ mod tests {
         let (a, b) = (luminance(a).expect("rgb"), luminance(b).expect("rgb"));
         let (hi, lo) = if a > b { (a, b) } else { (b, a) };
         (hi + 0.05) / (lo + 0.05)
+    }
+
+    /// Text pairs that must clear WCAG AA, with the surface behind them.
+    ///
+    /// AA for normal text is 4.5:1; the gutter is a non-text affordance and is
+    /// held to 3:1. These are the pairs a reader actually reads, not every
+    /// colour in the palette — a border does not need to be legible.
+    fn aa_pairs(t: &Theme) -> Vec<(&'static str, Color, Color, f64)> {
+        vec![
+            ("body text", t.fg, t.bg, 4.5),
+            ("secondary text", t.dim, t.bg, 4.5),
+            ("line numbers", t.gutter_fg, t.gutter_bg, 3.0),
+            ("active tab", t.tab_active_fg, t.tab_active_bg, 4.5),
+            ("inactive tab", t.tab_inactive_fg, t.tab_inactive_bg, 4.5),
+            ("status bar", t.statusbar_fg, t.statusbar_bg, 4.5),
+            ("hint bar", t.hint_fg, t.hint_bg, 4.5),
+            ("selection", t.selection_fg, t.selection_bg, 4.5),
+            ("palette selection", t.overlay_sel_fg, t.overlay_sel_bg, 4.5),
+            ("overlay title", t.overlay_title, t.overlay_bg, 4.5),
+            ("comments", t.syntax.comment, t.bg, 4.5),
+            ("errors", t.error, t.bg, 4.5),
+            ("warnings", t.warn, t.bg, 4.5),
+            ("info", t.info, t.bg, 4.5),
+            ("success", t.success, t.bg, 4.5),
+        ]
+    }
+
+    #[test]
+    fn the_default_themes_clear_aa_for_text() {
+        // The contrast theme was measured from the start; these two were not, and
+        // measurement found seven pairs below AA — every one of them a shade that
+        // was chosen to be quiet. Quiet is not the same as unreadable.
+        let mut failures = Vec::new();
+        for theme in [Theme::dark(), Theme::light()] {
+            for (what, fg, bg, floor) in aa_pairs(&theme) {
+                let ratio = contrast(fg, bg);
+                if ratio < floor {
+                    failures.push(format!(
+                        "{}: {what} is {ratio:.2}:1, below the {floor}:1 floor",
+                        theme.name
+                    ));
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "{} pair(s) below AA:\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
     }
 
     #[test]

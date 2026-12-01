@@ -62,6 +62,17 @@ runs, unchanged from the figure in the README.
 - Quick Open reports that it is indexing, honours `files.find_root` and
   `files.find_files`, and ranks without cloning and sorting the whole index.
 
+### Every theme is measured, not just the accessible one
+
+- `vibe-dark` and `vibe-light` now have their contrast ratios computed in the
+  test suite, like `vibe-contrast`. Measurement found eight pairs below WCAG AA —
+  line numbers, comments, the light theme's secondary text, inactive tabs, the
+  hint bar and its warning colour — and those shades were adjusted by one step,
+  keeping their hue. Quiet is not the same as unreadable.
+- The system pasteboard finally has a test: `cargo test --test clipboard --
+  --ignored` writes a marker and reads it back. It is opt-in because a test run
+  must not overwrite what you copied.
+
 ### Quick Open respects `.gitignore`
 
 - The file index now honours `.gitignore`, including nested files and negation

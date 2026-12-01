@@ -157,3 +157,40 @@ fn the_setting_chooses_the_channel() {
     config.editor.clipboard = "pasteboard".to_string();
     assert_eq!(config.clipboard_mode(), ClipboardMode::Auto);
 }
+
+/// Exercise the real system pasteboard.
+///
+/// Ignored by default: every other test in this suite is deliberately kept away
+/// from the machine's clipboard, because a test run must not overwrite what the
+/// user copied. Run it deliberately when you want evidence for the one path that
+/// has none:
+///
+/// ```sh
+/// cargo test --test clipboard -- --ignored --nocapture
+/// ```
+///
+/// It restores nothing, which is the other reason it is opt-in.
+#[test]
+#[ignore = "touches the real system clipboard"]
+fn the_system_pasteboard_round_trips() {
+    use vibe::clipboard::Clipboard;
+
+    let mut clipboard = Clipboard::with_mode(ClipboardMode::System);
+    if !clipboard.system_available() {
+        // A headless container has no pasteboard. Saying so is the result.
+        eprintln!("no system pasteboard on this machine; nothing to test");
+        return;
+    }
+
+    let marker = format!("vibe clipboard probe {}", std::process::id());
+    let written = clipboard.set(&marker);
+    assert!(
+        matches!(written, vibe::clipboard::ClipboardWrite::System),
+        "the system channel was used, not a fallback: {written:?}"
+    );
+    assert_eq!(
+        clipboard.get().as_deref(),
+        Some(marker.as_str()),
+        "what was written comes back"
+    );
+}
