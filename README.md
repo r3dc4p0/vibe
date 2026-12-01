@@ -10,11 +10,11 @@ edit to a config file — and it treats your file as the thing that must survive
 [**User manual**](https://r3dc4p0.github.io/vibe/manual.html) ·
 [Website](https://r3dc4p0.github.io/vibe/) ·
 [Commands](docs/commands.md) · [Key bindings](docs/keybindings.md) ·
-[Architecture](docs/architecture.md) · **v0.15.1** (pre-release)
+[Architecture](docs/architecture.md) · **v0.16.0**
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
-│ VIBE · src/buffer/mod.rs ●                        2 buffers  v0.15.1 │
+│ VIBE · src/buffer/mod.rs ●                        2 buffers  v0.16.0 │
 │ ▏ storage.rs ▏ mod.rs ●                                              │
 │   1 ▏ use std::ops::Range;                                           │
 │   3 ▏ /// A text buffer backed by a rope.                            │

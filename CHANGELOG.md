@@ -3,9 +3,18 @@
 User-visible changes. The full task and test matrix behind each fix is in
 [`docs/validation.md`](docs/validation.md); commit messages carry the reasoning.
 
-## Unreleased — hardening
+## 0.16.0 — 2026-12-01
 
-Nothing here has been released, tagged or published.
+Not yet tagged or published; this section describes the branch.
+
+**Highlights.** A save either replaces the file completely or leaves it alone, and
+says so when it cannot prove it; unsaved text survives a crash and a second
+editor; a large save no longer freezes the window; failures stay on screen long
+enough to read; and the documentation now says what the build does instead of
+what it was meant to do.
+
+Startup re-measured at release with `./scripts/measure.sh`: 32.3 ms median over 25
+runs, unchanged from the figure in the README.
 
 ### Saves cannot lose a file
 
