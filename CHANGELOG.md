@@ -62,6 +62,19 @@ runs, unchanged from the figure in the README.
 - Quick Open reports that it is indexing, honours `files.find_root` and
   `files.find_files`, and ranks without cloning and sorting the whole index.
 
+### Line commands work at every caret
+
+- Duplicate, delete, move, comment, indent and dedent now act on the line block
+  under *each* caret instead of the primary one, as a single undo step.
+- Carets on neighbouring lines are treated as one block, so two adjacent carets
+  duplicate two lines once rather than twice — the same rule a two-line
+  selection follows.
+- Comment toggling decides once for the whole set: if any targeted line is
+  uncommented, every targeted line is commented.
+- Each caret keeps its column through a comment or indent, because the edit is
+  written as a replacement of the prefix up to the caret rather than as an
+  insert the caret might be left behind by.
+
 ### Large saves leave the input thread
 
 - `Ctrl+S` on a buffer above 16 MiB now writes on a worker thread: on a 64 MiB

@@ -136,8 +136,6 @@ this machine produced, and slower hardware produces slower ones.
 Stated because you should not have to discover them:
 
 - No language server, no git integration, no plugin API.
-- Line commands (duplicate, delete, move, comment, indent, trim) act on the
-  primary caret; typing and deleting apply to every caret.
 - Highlighting is a line lexer, not a parser: unusual constructs can be coloured
   wrongly, and the text is never affected.
 - Saves of buffers above 16 MiB run on a worker thread; Save As, Save All and

@@ -329,11 +329,13 @@ vibe -- -weird-name.txt   # `--` ends the options</code></pre>
       <li><kbd>Alt+Click</kbd> places one with the mouse.</li>
       <li>Typing, deleting and newlines apply to every caret; one undo step covers the batch.</li>
     </ul>
-    <div class="note">
-      <strong>Known limit:</strong> line commands (duplicate, delete, move, comment,
-      indent, trim) act on the primary caret and collapse the others. This is
-      listed in §15 rather than left to be discovered.
-    </div>
+    <p>
+      Line commands work at every caret too: duplicate, delete, move, comment,
+      indent and dedent each act on the line block under <em>each</em> caret, as
+      one undo step. Carets on neighbouring lines are treated as a single block,
+      exactly as a selection spanning those lines would be — so two adjacent
+      carets duplicate two lines once, not twice.
+    </p>
 
     <h2 id="panes">6. Splits and comparison</h2>
     <p>
@@ -601,7 +603,7 @@ cargo bench</code></pre>
     <p>Stated plainly, because a limit you discover yourself is worse than one you were told about.</p>
     <ul>
       <li><strong>No language server, no git integration, no plugin API.</strong> No diagnostics, completion, go-to-definition or gutter marks for changed lines.</li>
-      <li><strong>Line commands act on the primary caret.</strong> Duplicate, delete, move, comment, indent and trim collapse multiple carets; typing and deleting do not.</li>
+
       <li><strong>Highlighting is a line lexer, not a parser.</strong> Unusual constructs (raw strings, nested comments) can be coloured wrongly; the text is never affected.</li>
       <li><strong>Regex search is not incremental</strong> on very large files.</li>
       <li><strong>Only an ordinary save is asynchronous.</strong> <kbd>Ctrl+S</kbd> on a buffer above 16&nbsp;MiB writes on a worker thread and the status bar says <em>saving…</em> until it lands; Save As, Save All and the overwrite after a conflict prompt still write on the input thread and block until they finish.</li>

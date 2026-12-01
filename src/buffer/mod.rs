@@ -164,6 +164,12 @@ pub struct CaretEdit {
     pub primary: bool,
     pub caret_back: usize,
     pub anchor_back: Option<usize>,
+    /// Whether this edit also places a caret.
+    ///
+    /// Line commands edit every line of a block but only the lines that hold a
+    /// caret should leave one behind: an indent of a five-line selection is five
+    /// edits and one caret, not five carets.
+    pub places_caret: bool,
 }
 
 impl CaretEdit {
@@ -174,6 +180,7 @@ impl CaretEdit {
             primary,
             caret_back: 0,
             anchor_back: None,
+            places_caret: true,
         }
     }
 
@@ -189,6 +196,12 @@ impl CaretEdit {
     /// text.
     pub fn leaving_caret_back(mut self, back: usize) -> Self {
         self.caret_back = back;
+        self
+    }
+
+    /// An edit that changes text without claiming a caret.
+    pub fn text_only(mut self) -> Self {
+        self.places_caret = false;
         self
     }
 
@@ -1467,7 +1480,9 @@ impl Document {
             };
             let pos = place(edit.caret_back);
             let anchor = edit.anchor_back.map(place);
-            placed.push((Caret { pos, anchor }, edit.primary));
+            if edit.places_caret {
+                placed.push((Caret { pos, anchor }, edit.primary));
+            }
             shift += inserted as isize - (end - start) as isize;
             plain.push(Edit::replace(edit.range.clone(), edit.text.clone()));
         }
