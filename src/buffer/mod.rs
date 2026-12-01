@@ -1724,6 +1724,19 @@ impl Document {
         self.history.invalidate_save_point();
     }
 
+    /// The current save epoch, captured when an asynchronous save starts.
+    pub fn save_epoch(&self) -> usize {
+        self.history.epoch()
+    }
+
+    /// Mark saved as of a captured epoch rather than as of now.
+    ///
+    /// Used by an asynchronous save: the bytes on disk are the text as it was
+    /// when the save started, so anything typed since is still unsaved.
+    pub fn mark_saved_at(&mut self, epoch: usize) {
+        self.history.mark_saved_at(epoch);
+    }
+
     /// Apply the configured undo caps.
     ///
     /// The limits live on the document rather than being read from `Config` at

@@ -14,13 +14,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use super::{App, BatchKind, Job, ASYNC_OPEN_THRESHOLD};
-use crate::buffer::Document;
+use crate::buffer::{Document, Snapshot};
 use crate::commands::Command;
 use crate::editing;
-use crate::filesystem::{self, LoadedFile};
+use crate::filesystem::{self, Encoding, Eol, LoadedFile, SaveOutcome};
 use crate::indent;
 use crate::indent::IndentStyle;
 use crate::ui::{Confirm, ConfirmAction, Level, Overlay, PathPrompt};
@@ -82,6 +82,169 @@ fn load_queue() -> &'static mpsc::Sender<LoadTask> {
             if spawned.is_err() {
                 warn!("could not start a file loader thread");
             }
+        }
+        tx
+    })
+}
+
+/// Buffer size above which Ctrl+S writes on a worker thread.
+///
+/// The threshold is about what a person can feel. Encoding, writing and syncing
+/// sixteen megabytes is tens of milliseconds; below that the coordination costs
+/// more than the stall it avoids, and a "Saving…" message that appears and
+/// vanishes is worse than a frame that arrives a little later.
+pub const ASYNC_SAVE_THRESHOLD: usize = 16 * 1024 * 1024;
+
+/// The one large save in flight.
+#[derive(Debug)]
+pub(crate) struct PendingSave {
+    /// Matches the `Job::Saved` that belongs to this request.
+    pub(crate) request: u64,
+    /// Document identity, so a recycled index cannot receive the result.
+    pub(crate) doc_id: usize,
+    /// Where the bytes were sent.
+    pub(crate) path: PathBuf,
+    /// Text-changing steps when the snapshot was taken.
+    pub(crate) epoch: usize,
+}
+
+/// A test-only gate that holds a save immediately before it writes.
+///
+/// Production never installs one. It exists so a test can change a destination
+/// while a save is provably in flight instead of hoping to win a race: the
+/// worker announces that it has arrived and then blocks until the test releases
+/// it. A sleep would make the same test pass or fail depending on the machine.
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct SaveGate {
+    state: Mutex<(bool, bool)>,
+    ready: std::sync::Condvar,
+}
+
+impl SaveGate {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// Worker side: announce arrival, then wait for release.
+    fn hold(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.0 = true;
+        self.ready.notify_all();
+        while !state.1 {
+            state = self.ready.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// Test side: wait until the save is at the gate.
+    pub fn wait_until_held(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        while !state.0 {
+            state = self.ready.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// Test side: let the write proceed.
+    pub fn release(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.1 = true;
+        self.ready.notify_all();
+    }
+}
+
+/// What a save is allowed to do, once the destination has been inspected.
+enum SavePlan {
+    /// Write to this path, publishing only if the precondition still holds.
+    Ready(PathBuf, filesystem::SavePrecondition),
+    /// A prompt is open, or the destination could not be inspected: the save
+    /// must not proceed until the user answers.
+    NeedsUser,
+}
+
+type SaveTask = (
+    PathBuf,
+    Snapshot,
+    Eol,
+    Encoding,
+    bool,
+    filesystem::SavePrecondition,
+    Option<filesystem::SaveFailureStage>,
+    Option<Arc<SaveGate>>,
+    mpsc::Sender<Job>,
+    u64,
+);
+
+/// Queue for the save worker, started on first use.
+///
+/// One worker, not a pool: two saves of the same file can only disagree about
+/// what is on disk, and the application allows one in flight at a time anyway.
+/// A queued job survives a busy UI, which is the point — the write happens even
+/// while the reader keeps typing.
+fn save_queue() -> &'static mpsc::Sender<SaveTask> {
+    static QUEUE: OnceLock<mpsc::Sender<SaveTask>> = OnceLock::new();
+    QUEUE.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<SaveTask>();
+        let spawned = std::thread::Builder::new()
+            .name("vibe-save".to_string())
+            .spawn(move || {
+                while let Ok((
+                    path,
+                    snapshot,
+                    eol,
+                    encoding,
+                    bom,
+                    precondition,
+                    injected,
+                    gate,
+                    tx,
+                    request,
+                )) = rx.recv()
+                {
+                    if let Some(gate) = gate {
+                        gate.hold();
+                    }
+                    // Materialising the text is the expensive part after the
+                    // write itself, and it happens here rather than on the
+                    // input thread. The snapshot is an O(1) rope clone, so the
+                    // buffer can keep being edited while this runs.
+                    let text = snapshot.to_string_lossy();
+                    // The failure-injection seam follows the save wherever it
+                    // runs, so a test can fail a stage of an asynchronous write
+                    // exactly as it fails a synchronous one.
+                    let result = match injected {
+                        Some(stage) => filesystem::save_with_failure_precondition(
+                            &path,
+                            &text,
+                            eol,
+                            encoding,
+                            bom,
+                            stage,
+                            precondition,
+                        ),
+                        None => filesystem::save_with_precondition(
+                            &path,
+                            &text,
+                            eol,
+                            encoding,
+                            bom,
+                            precondition,
+                        ),
+                    };
+                    if tx
+                        .send(Job::Saved {
+                            request,
+                            result: Box::new(result),
+                        })
+                        .is_err()
+                    {
+                        // That editor is gone. Keep serving: another one may be
+                        // waiting, and exiting here would strand its request.
+                        debug!("save result had no reader");
+                    }
+                }
+            });
+        if spawned.is_err() {
+            warn!("could not start the save worker");
         }
         tx
     })
@@ -443,6 +606,9 @@ impl App {
         if idx >= self.buffers.len() {
             return;
         }
+        if self.busy_saving() {
+            return;
+        }
         if self.buffers[idx].is_modified() && self.config.editor.confirm_unsaved {
             let name = self.buffers[idx].display_name();
             self.ui.overlay = Overlay::Confirm(Confirm {
@@ -522,7 +688,29 @@ impl App {
         self.save_failure_stage = Some(stage);
     }
 
+    /// Lower the size at which a save moves to the worker.
+    ///
+    /// Test-only: the production threshold is sixteen megabytes, and a fixture
+    /// that size would make every one of these tests slow for no extra
+    /// evidence. `0` means "always asynchronous".
+    #[doc(hidden)]
+    pub fn set_async_save_threshold(&mut self, bytes: usize) {
+        self.async_save_threshold = bytes;
+    }
+
+    /// Hold the next large save at the gate, for tests that need to change the
+    /// destination while a write is definitely in flight.
+    #[doc(hidden)]
+    pub fn hold_next_save(&mut self, gate: std::sync::Arc<SaveGate>) {
+        self.save_gate = Some(gate);
+    }
+
     /// Save the active buffer, prompting for a path when it has none.
+    ///
+    /// A large buffer is written on a worker thread, so Ctrl+S on a hundred
+    /// megabytes does not stop the editor accepting keystrokes. Everything else
+    /// about the save is unchanged: the same destination decision, the same
+    /// atomic publication, the same message when it fails.
     pub fn save_active(&mut self, force_as: bool) {
         let Some(idx) = self.active_index() else {
             return;
@@ -531,10 +719,149 @@ impl App {
             self.save_as_prompt();
             return;
         }
+        if self.pending_save.is_some() {
+            self.warn("A save is already in progress; wait for it to finish");
+            return;
+        }
+        if self.queue_large_save(idx) {
+            return;
+        }
         self.write_buffer(idx);
     }
 
+    /// True when an action must wait for the in-flight save.
+    ///
+    /// The bytes are not on disk yet, so closing, quitting, re-pointing the path
+    /// or starting a batch would either drop the request or race it. A save is
+    /// short; saying so is better than pretending the buffer is safe to leave.
+    fn busy_saving(&mut self) -> bool {
+        let Some(pending) = self.pending_save.as_ref() else {
+            return false;
+        };
+        let name = pending.path.display().to_string();
+        self.warn(format!("Still saving {name}; try again when it finishes"));
+        true
+    }
+
+    /// Move a large save onto the worker, or return `false` to save inline.
+    ///
+    /// The decision to save is made here, on the input thread, with the same
+    /// `save_plan` the synchronous path uses; only the encoding and the write
+    /// move. The snapshot is an `O(1)` rope clone, so taking it does not copy
+    /// the text either.
+    fn queue_large_save(&mut self, idx: usize) -> bool {
+        // Below the threshold the write is faster than the coordination.
+        if self.buffers[idx].len_chars() < self.async_save_threshold {
+            return false;
+        }
+        let SavePlan::Ready(path, precondition) = self.save_plan(idx) else {
+            // A conflict prompt was opened, or the destination could not be
+            // inspected. Either way the question has been asked once; running
+            // the synchronous path now would ask it twice.
+            return true;
+        };
+        self.normalise_for_save(idx);
+        let Some(snapshot) = self.buffers[idx].snapshot() else {
+            return false;
+        };
+
+        self.save_request += 1;
+        let request = self.save_request;
+        let pending = PendingSave {
+            request,
+            doc_id: self.buffers[idx].id(),
+            path: path.clone(),
+            epoch: self.buffers[idx].save_epoch(),
+        };
+        let task = (
+            path.clone(),
+            snapshot,
+            self.buffers[idx].eol(),
+            self.buffers[idx].encoding(),
+            self.buffers[idx].bom(),
+            precondition,
+            self.save_failure_stage.take(),
+            self.save_gate.take(),
+            self.tx.clone(),
+            request,
+        );
+        if save_queue().send(task).is_err() {
+            // The worker could not be started. Saving inline is slower but it is
+            // still a save; losing the request would be the worse failure.
+            warn!("save worker unavailable; writing inline");
+            return false;
+        }
+        self.pending_save = Some(pending);
+        self.info(format!("Saving {}…", path.display()));
+        true
+    }
+
+    /// Apply the result of a save that ran on the worker.
+    ///
+    /// The buffer is marked clean as of the epoch captured when the snapshot was
+    /// taken, not as of now: anything typed while the write was in flight is
+    /// still unsaved, and the message says so.
+    pub(crate) fn finish_async_save(
+        &mut self,
+        request: u64,
+        result: Result<SaveOutcome, crate::Error>,
+    ) {
+        if self.pending_save.as_ref().map(|p| p.request) != Some(request) {
+            debug!("ignoring a save result that no longer has a request");
+            return;
+        }
+        let pending = self.pending_save.take().expect("checked above");
+        match result {
+            Ok(outcome) => {
+                let bytes = outcome.bytes_written;
+                let still_dirty = match self.buffers.iter().position(|d| d.id() == pending.doc_id) {
+                    Some(idx) => {
+                        let same_path = self.buffers[idx]
+                            .path()
+                            .map(|p| p == pending.path)
+                            .unwrap_or(false);
+                        if same_path {
+                            self.buffers[idx].mark_saved_at(pending.epoch);
+                            let meta = filesystem::metadata_of(&pending.path);
+                            self.buffers[idx].set_disk_meta(meta.map(|m| m.0), meta.map(|m| m.1));
+                            self.buffers[idx].set_externally_modified(false);
+                        }
+                        self.add_recent(&pending.path);
+                        // Only drop the recovery record when the buffer really
+                        // is clean. Text typed during the write is not on disk,
+                        // so discarding its only other copy would turn a
+                        // successful save into a smaller window in which a
+                        // crash loses the newer edits.
+                        if self.buffers[idx].is_modified() {
+                            true
+                        } else {
+                            self.recovery_buffer_clean(pending.doc_id);
+                            false
+                        }
+                    }
+                    None => false,
+                };
+                if still_dirty {
+                    self.warn(format!(
+                        "Saved {} ({bytes} bytes); edits made during the save are not on disk",
+                        pending.path.display()
+                    ));
+                } else {
+                    self.success(format!("Saved {} ({bytes} bytes)", pending.path.display()));
+                }
+                info!("saved {bytes} bytes to {} (worker)", pending.path.display());
+            }
+            Err(e) => {
+                self.error(e.user_message());
+                warn!("save failed: {e}");
+            }
+        }
+    }
+
     pub fn save_all(&mut self) {
+        if self.busy_saving() {
+            return;
+        }
         let ids: Vec<usize> = self
             .buffers
             .iter()
@@ -597,11 +924,36 @@ impl App {
     /// Returns `true` only when the bytes are on disk and the buffer was marked
     /// clean.
     pub(crate) fn write_buffer(&mut self, idx: usize) -> bool {
-        if idx >= self.buffers.len() {
+        // A second write of the same file while the first is in flight would
+        // publish whichever finished last, which is not necessarily the newer
+        // text.
+        if self
+            .pending_save
+            .as_ref()
+            .is_some_and(|p| Some(p.doc_id) == self.buffers.get(idx).map(|d| d.id()))
+        {
+            self.warn("This buffer is still being saved; wait for it to finish");
             return false;
         }
+        match self.save_plan(idx) {
+            SavePlan::Ready(path, precondition) => self.write_buffer_at(idx, &path, precondition),
+            SavePlan::NeedsUser => false,
+        }
+    }
+
+    /// Where and how a save of buffer `idx` may publish.
+    ///
+    /// Returns [`SavePlan::NeedsUser`] when a conflict prompt was opened or the
+    /// destination could not be inspected. Split out so the asynchronous path
+    /// makes *exactly* the same decision as the synchronous one: two places
+    /// deciding whether overwriting is allowed would eventually disagree, and
+    /// the disagreement would be a silent overwrite.
+    fn save_plan(&mut self, idx: usize) -> SavePlan {
+        if idx >= self.buffers.len() {
+            return SavePlan::NeedsUser;
+        }
         let Some(path) = self.buffers[idx].path().map(Path::to_path_buf) else {
-            return false;
+            return SavePlan::NeedsUser;
         };
 
         let (mtime, len) = (self.buffers[idx].disk_mtime(), self.buffers[idx].disk_len());
@@ -613,7 +965,7 @@ impl App {
             Err(e) => {
                 // An identity-inspection failure is not permission to overwrite.
                 self.error(crate::Error::save(&path, e).user_message());
-                return false;
+                return SavePlan::NeedsUser;
             }
         };
 
@@ -647,7 +999,7 @@ impl App {
                     expected,
                 },
             });
-            return false;
+            return SavePlan::NeedsUser;
         }
 
         // A path that had no baseline must still be absent at publication,
@@ -659,21 +1011,16 @@ impl App {
             (_, _, Some(snapshot)) => filesystem::SavePrecondition::Snapshot(snapshot),
         };
 
-        // Apply save-time normalisations to the buffer, not just to the bytes,
-        // so memory and disk stay identical and the change can be undone.
-        self.write_buffer_at(idx, &path, precondition)
+        SavePlan::Ready(path, precondition)
     }
 
-    /// Normalise and write `path` for buffer `idx`.
+    /// Apply the save-time normalisations to the buffer itself.
     ///
-    /// Conflict checks belong to the caller: this is the shared tail of an
-    /// ordinary save and a Save As that has already resolved its destination.
-    fn write_buffer_at(
-        &mut self,
-        idx: usize,
-        path: &Path,
-        precondition: filesystem::SavePrecondition,
-    ) -> bool {
+    /// They run on the buffer rather than on the bytes so memory and disk stay
+    /// identical and the change can be undone. Doing it here, before a snapshot
+    /// is taken, is what lets an asynchronous save write exactly what the user
+    /// sees.
+    fn normalise_for_save(&mut self, idx: usize) {
         if self.config.files.trim_trailing_whitespace {
             editing::trim_trailing_whitespace(&mut self.buffers[idx]);
         }
@@ -691,6 +1038,19 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Normalise and write `path` for buffer `idx`.
+    ///
+    /// Conflict checks belong to the caller: this is the shared tail of an
+    /// ordinary save and a Save As that has already resolved its destination.
+    fn write_buffer_at(
+        &mut self,
+        idx: usize,
+        path: &Path,
+        precondition: filesystem::SavePrecondition,
+    ) -> bool {
+        self.normalise_for_save(idx);
 
         let doc = &self.buffers[idx];
         let text = doc.text();
@@ -923,6 +1283,11 @@ impl App {
     // ------------------------------------------------------------- quitting
 
     pub fn request_quit(&mut self, all: bool) {
+        // Leaving with a write in flight would either lose the request or let
+        // the process exit mid-rename. The save is seconds at most.
+        if self.busy_saving() {
+            return;
+        }
         // Quit All is its documented "save all and quit": confirm_unsaved is
         // about the ordinary Quit prompt, never permission to discard work.
         if all {
@@ -1154,6 +1519,12 @@ impl App {
     }
 
     pub fn save_as_prompt(&mut self) {
+        // Re-pointing the buffer while a write of the old path is in flight
+        // would leave the completion applying disk metadata to a path the
+        // buffer no longer owns.
+        if self.busy_saving() {
+            return;
+        }
         // An ordinary Save As starts a fresh intent; never inherit a close or
         // an all-buffer batch left behind by a cancelled operation.
         self.pending_close_after_save = None;

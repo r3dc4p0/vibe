@@ -504,6 +504,17 @@ pub fn draw_status(buf: &mut Buffer, area: Rect, app: &App) {
         app.indent_style().label(),
         theme.statusbar_fg,
     );
+    if app.is_saving() {
+        // A large write runs off the input thread, so the bar says so for as
+        // long as it takes. A toast would expire while the disk was still busy.
+        add_segment(
+            &mut left,
+            sep,
+            sep_colour,
+            "saving…".to_string(),
+            theme.info,
+        );
+    }
     if app.pane_count() > 1 {
         // Read from `app.active_pane` here rather than from a snapshot taken
         // earlier in the frame: the panes and this segment are painted in one

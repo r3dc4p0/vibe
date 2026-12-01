@@ -44,7 +44,7 @@ use crate::theme::Theme;
 use crate::ui::{self, Confirm, ConfirmAction, Level, Message, Overlay, PathPrompt, UiState};
 
 pub use diff::DiffView;
-pub use files::{Loading, OpenedBuffer, LOADER_DELAY};
+pub use files::{Loading, OpenedBuffer, SaveGate, LOADER_DELAY};
 pub use panes::{Pane, MIN_PANE_WIDTH};
 
 /// A file to open at startup, with the position the command line asked for.
@@ -75,6 +75,14 @@ pub enum Job {
         request: u64,
         path: PathBuf,
         result: Box<Result<OpenedBuffer, crate::Error>>,
+    },
+    /// A save that ran on a worker thread finished.
+    ///
+    /// The result is matched against the one in-flight save by request id, so a
+    /// late result from a superseded save cannot mark a buffer clean.
+    Saved {
+        request: u64,
+        result: Box<Result<crate::filesystem::SaveOutcome, crate::Error>>,
     },
     /// The file finder index finished building.
     Index(Vec<String>),
@@ -148,6 +156,24 @@ pub struct App {
     pending_open_cursor: HashMap<u64, (usize, usize)>,
     /// Request whose loader is on screen, if any.
     loading_request: Option<u64>,
+    /// The large save currently running on a worker thread, if any.
+    ///
+    /// At most one, because two writers to the same file can only disagree
+    /// about which bytes are on disk. While it is in flight, editing stays
+    /// possible — that is the whole point — but anything that would leave the
+    /// buffer (close, quit, Save As, a second save) is refused until it lands.
+    pub(crate) pending_save: Option<files::PendingSave>,
+    /// Monotonic id for save requests.
+    save_request: u64,
+    /// Test-only gate for the next large save.
+    pub(crate) save_gate: Option<Arc<files::SaveGate>>,
+    /// Buffer size above which Ctrl+S runs on a worker thread.
+    ///
+    /// Below this the coordination costs more than the write: a few megabytes
+    /// take single-digit milliseconds, and a message that appears and vanishes
+    /// is worse than a frame that arrives slightly later. Tests lower it so the
+    /// asynchronous path can be exercised with small fixtures.
+    pub(crate) async_save_threshold: usize,
     /// The open currently in flight, if any.
     ///
     /// Held as an `Arc` because the worker writes the byte counter into the
@@ -359,6 +385,10 @@ impl App {
             pending_opens: BTreeMap::new(),
             pending_open_cursor: HashMap::new(),
             loading_request: None,
+            pending_save: None,
+            save_request: 0,
+            save_gate: None,
+            async_save_threshold: files::ASYNC_SAVE_THRESHOLD,
             loading: None,
             file_index: None,
             index_loading: false,
@@ -514,7 +544,7 @@ impl App {
             // not burn CPU when idle. While a file is opening the timeout also
             // paces the spinner: at 200 ms it would step four times a second,
             // which reads as a stutter rather than as motion.
-            let timeout = if self.loading.is_some() {
+            let timeout = if self.loading.is_some() || self.pending_save.is_some() {
                 Duration::from_millis(80)
             } else if self.ui.messages.is_empty() {
                 Duration::from_millis(200)
@@ -589,6 +619,9 @@ impl App {
                         }
                         Err(e) => self.error(e.user_message()),
                     }
+                }
+                Job::Saved { request, result } => {
+                    self.finish_async_save(request, *result);
                 }
                 Job::Index(files) => {
                     self.index_loading = false;
@@ -1538,6 +1571,14 @@ impl App {
     }
 
     // ------------------------------------------------------------- commands
+
+    /// True while a save is running on the worker thread.
+    ///
+    /// The status bar shows a `saving…` segment from this, so a long write is
+    /// visible for as long as it takes rather than for as long as a toast lasts.
+    pub fn is_saving(&self) -> bool {
+        self.pending_save.is_some()
+    }
 
     /// Execute a named command.
     pub fn execute(&mut self, cmd: Command) {

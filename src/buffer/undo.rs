@@ -191,6 +191,25 @@ impl History {
         self.barrier = true;
     }
 
+    /// The number of applied text-changing steps.
+    ///
+    /// Captured when a save starts and handed back when it finishes, so a save
+    /// that overlapped with editing cannot claim the buffer is clean: only the
+    /// state that was actually written counts as saved.
+    pub fn epoch(&self) -> usize {
+        self.text_applied
+    }
+
+    /// Mark the buffer saved as of `epoch`, not as of now.
+    ///
+    /// If the user typed while the write was in flight, `text_applied` has moved
+    /// past `epoch` and the buffer stays dirty — which is the truth: the bytes
+    /// on disk are the older text.
+    pub fn mark_saved_at(&mut self, epoch: usize) {
+        self.saved_text = Some(epoch);
+        self.barrier = true;
+    }
+
     /// Forget the saved state (used when a buffer's file disappears).
     pub fn invalidate_save_point(&mut self) {
         self.saved_text = None;

@@ -504,6 +504,22 @@ pub(crate) fn save_confirmed(
     )
 }
 
+/// Write with an explicit precondition, using the real filesystem.
+///
+/// The caller has already decided what the destination must look like — this is
+/// the entry point for a save that runs on a worker thread, where the decision
+/// was made on the input thread and the check has to happen again at write time.
+pub(crate) fn save_with_precondition(
+    path: &Path,
+    text: &str,
+    eol: Eol,
+    encoding: Encoding,
+    bom: bool,
+    precondition: SavePrecondition,
+) -> Result<SaveOutcome> {
+    save_with_precondition_and_ops(path, text, eol, encoding, bom, precondition, &RealSaveOps)
+}
+
 /// The filesystem operations an atomic save performs.
 ///
 /// The production implementation is [`RealSaveOps`]. Unit tests pass a
