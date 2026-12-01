@@ -18,7 +18,7 @@ mod prompts;
 mod recovery;
 mod watch;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
@@ -51,7 +51,7 @@ pub use panes::{Pane, MIN_PANE_WIDTH};
 pub enum Job {
     /// A file finished loading, with its buffer already built.
     Opened {
-        generation: u64,
+        request: u64,
         path: PathBuf,
         result: Box<Result<OpenedBuffer, crate::Error>>,
     },
@@ -117,11 +117,22 @@ pub struct App {
     tx: Sender<Job>,
     rx: Receiver<Job>,
     open_generation: u64,
+    /// Async opens that have not reported yet, by request id.
+    ///
+    /// Every target gets its own id: a slow large file must not be cancelled
+    /// by a later, unrelated one. The map also deduplicates a second request
+    /// for a path that is already loading.
+    pending_opens: BTreeMap<u64, Arc<Loading>>,
+    /// Cursor to restore once the matching async open lands.
+    pending_open_cursor: HashMap<u64, (usize, usize)>,
+    /// Request whose loader is on screen, if any.
+    loading_request: Option<u64>,
     /// The open currently in flight, if any.
     ///
     /// Held as an `Arc` because the worker writes the byte counter into the
     /// same allocation the renderer reads it from — there is no second copy to
-    /// keep in step, and no lock on the paint path.
+    /// keep in step, and no lock on the paint path. When several opens are in
+    /// flight this is the newest one; the others keep running.
     pub loading: Option<Arc<Loading>>,
     pub file_index: Option<Vec<String>>,
     pub index_loading: bool,
@@ -299,6 +310,9 @@ impl App {
             tx,
             rx,
             open_generation: 0,
+            pending_opens: BTreeMap::new(),
+            pending_open_cursor: HashMap::new(),
+            loading_request: None,
             loading: None,
             file_index: None,
             index_loading: false,
@@ -494,22 +508,37 @@ impl App {
         while let Ok(job) = self.rx.try_recv() {
             match job {
                 Job::Opened {
-                    generation,
+                    request,
                     path,
                     result,
                 } => {
-                    if generation != self.open_generation {
-                        debug!("discarding stale open result for {}", path.display());
+                    if self.pending_opens.remove(&request).is_none() {
+                        debug!("discarding unknown open result for {}", path.display());
                         continue;
                     }
-                    // The loader belongs to this generation, so it goes away
-                    // whatever the outcome — an error is not a reason to keep
-                    // spinning.
-                    self.loading = None;
+                    // The loader follows the newest still-pending request.
+                    if self.loading_request == Some(request) {
+                        match self.pending_opens.last_key_value() {
+                            Some((next, loading)) => {
+                                self.loading_request = Some(*next);
+                                self.loading = Some(Arc::clone(loading));
+                            }
+                            None => {
+                                self.loading_request = None;
+                                self.loading = None;
+                            }
+                        }
+                    }
+                    let cursor = self.pending_open_cursor.remove(&request);
                     match *result {
                         Ok(opened) => {
                             let name = path.display().to_string();
                             self.install(path, opened);
+                            if let Some((line, col)) = cursor {
+                                if let Some(doc) = self.active_doc_mut() {
+                                    doc.goto_line_col(line, col);
+                                }
+                            }
                             self.success(format!("Opened {name}"));
                         }
                         Err(e) => self.error(e.user_message()),
@@ -1466,6 +1495,10 @@ impl App {
 
     /// Execute a named command.
     pub fn execute(&mut self, cmd: Command) {
+        if self.diff.is_some() && !cmd.allowed_in_diff() {
+            self.warn("Close the comparison before changing a buffer (Esc)");
+            return;
+        }
         debug!("command: {}", cmd.id());
         self.remember_command(cmd);
         match cmd {

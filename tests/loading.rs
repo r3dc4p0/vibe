@@ -189,7 +189,7 @@ fn the_spinner_advances_between_frames() {
 }
 
 #[test]
-fn a_second_open_supersedes_the_first() {
+fn independent_opens_all_land_exactly_once() {
     let scratch = Scratch::new();
     let first = big_file(&scratch, "first.txt");
     let second = big_file(&scratch, "second.txt");
@@ -205,13 +205,106 @@ fn a_second_open_supersedes_the_first() {
     );
 
     wait_for_open(&mut app);
-    // The superseded result arrives too; it must be dropped rather than
-    // installed behind the user's back.
-    std::thread::sleep(Duration::from_millis(50));
-    app.poll_jobs();
+    let paths: Vec<PathBuf> = app
+        .buffers
+        .iter()
+        .filter_map(|doc| doc.path().map(|p| p.to_path_buf()))
+        .collect();
     assert_eq!(
-        app.active_doc().unwrap().path(),
-        Some(second.as_path()),
-        "the second file wins"
+        paths.iter().filter(|p| *p == &first).count(),
+        1,
+        "the first file is not cancelled by the second: {paths:?}"
     );
+    assert_eq!(
+        paths.iter().filter(|p| *p == &second).count(),
+        1,
+        "the second file opened once: {paths:?}"
+    );
+}
+
+#[test]
+fn a_duplicate_open_joins_the_request_in_flight() {
+    let scratch = Scratch::new();
+    let path = big_file(&scratch, "only.txt");
+    let mut app = editor(scratch.path());
+
+    open(&mut app, &path);
+    let first = app.loading.clone().expect("open in flight");
+    open(&mut app, &path);
+    let again = app.loading.clone().expect("still in flight");
+    assert!(
+        Arc::ptr_eq(&first, &again),
+        "the duplicate joined the existing load instead of starting another"
+    );
+
+    wait_for_open(&mut app);
+    let opens = app
+        .buffers
+        .iter()
+        .filter(|doc| doc.path().map(|p| p == path).unwrap_or(false))
+        .count();
+    assert_eq!(opens, 1);
+}
+
+#[test]
+fn one_failed_open_does_not_abort_an_independent_success() {
+    let scratch = Scratch::new();
+    let good = big_file(&scratch, "good.txt");
+    // Above the async threshold, and refused as binary by the loader.
+    let bad = scratch.path().join("bad.bin");
+    let mut body = vec![b'a'; BIG_BYTES];
+    body[0] = 0;
+    std::fs::write(&bad, body).unwrap();
+    let mut app = editor(scratch.path());
+
+    open(&mut app, &bad);
+    open(&mut app, &good);
+    wait_for_open(&mut app);
+
+    assert!(
+        app.buffers
+            .iter()
+            .any(|doc| doc.path().map(|p| p == good).unwrap_or(false)),
+        "the valid file still opened"
+    );
+    assert!(
+        app.ui
+            .messages
+            .iter()
+            .any(|m| m.text.contains("not a text file")),
+        "the failure is surfaced: {:?}",
+        app.ui.messages
+    );
+}
+
+#[test]
+fn session_cursor_is_restored_when_a_large_file_finishes_opening() {
+    let scratch = Scratch::new();
+    let data = scratch.path().join("data");
+    let path = big_file(&scratch, "session.txt");
+
+    let mut first = editor(scratch.path());
+    first.persist = true;
+    first.data_dir = data.clone();
+    open(&mut first, &path);
+    wait_for_open(&mut first);
+    first.active_doc_mut().unwrap().goto_line_col(500, 3);
+    first.save_session();
+
+    let mut next = editor(scratch.path());
+    next.persist = true;
+    next.data_dir = data;
+    assert!(next.restore_session(), "the large buffer is on its way");
+    assert!(
+        next.loading.is_some(),
+        "a large session file opens asynchronously"
+    );
+    wait_for_open(&mut next);
+
+    let doc = next
+        .buffers
+        .iter()
+        .find(|doc| doc.path().map(|p| p == path).unwrap_or(false))
+        .expect("the large session file landed");
+    assert_eq!(doc.cursor_line_col(), (500, 3), "cursor was restored");
 }

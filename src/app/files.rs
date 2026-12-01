@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use tracing::{info, warn};
@@ -34,6 +34,59 @@ use crate::ui::{Confirm, ConfirmAction, Level, Overlay, PathPrompt};
 /// over before it could be read.
 pub const LOADER_DELAY: Duration = Duration::from_millis(120);
 
+/// Concurrent file loads.
+///
+/// Opening files from the command line used to spawn one thread per path, so a
+/// large session could start hundreds of readers at once. Loads now go through
+/// one process-wide pool: the queue may hold many requests, but only this many
+/// files are read concurrently.
+const LOAD_WORKERS: usize = 4;
+
+type LoadTask = (
+    PathBuf,
+    indent::Options,
+    Arc<Loading>,
+    mpsc::Sender<Job>,
+    u64,
+);
+
+/// Queue for the process-wide loader pool, started on first use.
+fn load_queue() -> &'static mpsc::Sender<LoadTask> {
+    static QUEUE: OnceLock<mpsc::Sender<LoadTask>> = OnceLock::new();
+    QUEUE.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<LoadTask>();
+        let rx = Arc::new(Mutex::new(rx));
+        for worker in 0..LOAD_WORKERS {
+            let rx = Arc::clone(&rx);
+            let spawned = std::thread::Builder::new()
+                .name(format!("vibe-load-{worker}"))
+                .spawn(move || loop {
+                    let task = match rx.lock() {
+                        Ok(rx) => rx.recv(),
+                        Err(_) => break,
+                    };
+                    let Ok((path, indent, progress, tx, request)) = task else {
+                        break;
+                    };
+                    let result =
+                        filesystem::load_with(&path, |n| progress.set_done(n)).map(|loaded| {
+                            progress.start_preparing();
+                            build_document(&path, loaded, indent)
+                        });
+                    let _ = tx.send(Job::Opened {
+                        request,
+                        path,
+                        result: Box::new(result),
+                    });
+                });
+            if spawned.is_err() {
+                warn!("could not start a file loader thread");
+            }
+        }
+        tx
+    })
+}
+
 /// Directories skipped by the file finder.
 const SKIP_DIRS: &[&str] = &[
     ".git",
@@ -51,9 +104,6 @@ const SKIP_DIRS: &[&str] = &[
     ".idea",
     ".DS_Store",
 ];
-
-/// Maximum number of files the finder indexes.
-const INDEX_LIMIT: usize = 50_000;
 
 /// An open that is still in flight.
 ///
@@ -154,8 +204,10 @@ impl App {
     /// Open `path`, reusing an existing buffer when the file is already open.
     ///
     /// Large files are loaded on a worker thread; the UI keeps running and the
-    /// result is merged in [`App::poll_jobs`].
-    pub fn open_path(&mut self, path: PathBuf) {
+    /// result is merged in [`App::poll_jobs`]. Returns the request id when the
+    /// load is asynchronous, so a caller that needs to restore a cursor can
+    /// attach it to the result.
+    pub fn open_path(&mut self, path: PathBuf) -> Option<u64> {
         let path = self.resolve(&path);
         let indent = self.indent_options();
 
@@ -166,36 +218,41 @@ impl App {
         {
             self.set_active_buffer(idx);
             self.info(format!("{} is already open", path.display()));
-            return;
+            return None;
+        }
+
+        // A second request for a target that is already loading joins the
+        // existing one instead of starting another read.
+        if let Some((request, loading)) = self
+            .pending_opens
+            .iter()
+            .find(|(_, loading)| same_file(&loading.path, &path))
+        {
+            let request = *request;
+            self.loading_request = Some(request);
+            self.loading = Some(Arc::clone(loading));
+            self.info(format!("{} is already opening", path.display()));
+            return Some(request);
         }
 
         let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         if size > ASYNC_OPEN_THRESHOLD {
             self.open_generation += 1;
-            let generation = self.open_generation;
+            let request = self.open_generation;
             let tx = self.tx.clone();
             let worker_path = path.clone();
             let loading = Arc::new(Loading::new(path.clone(), size));
             let progress = Arc::clone(&loading);
-            std::thread::spawn(move || {
-                let result =
-                    filesystem::load_with(&worker_path, |n| progress.set_done(n)).map(|loaded| {
-                        progress.start_preparing();
-                        build_document(&worker_path, loaded, indent)
-                    });
-                let _ = tx.send(Job::Opened {
-                    generation,
-                    path: worker_path,
-                    result: Box::new(result),
-                });
-            });
+            let _ = load_queue().send((worker_path, indent, progress, tx, request));
+            self.pending_opens.insert(request, Arc::clone(&loading));
+            self.loading_request = Some(request);
             self.loading = Some(loading);
             self.info(format!(
                 "Opening {} ({:.1} MiB)…",
                 path.display(),
                 size as f64 / (1024.0 * 1024.0)
             ));
-            return;
+            return Some(request);
         }
 
         match filesystem::load(&path) {
@@ -219,6 +276,7 @@ impl App {
             }
             Err(e) => self.error(e.user_message()),
         }
+        None
     }
 
     /// Put an already-built buffer in place.
@@ -967,6 +1025,20 @@ impl App {
                 continue;
             }
             self.open_path(path.clone());
+            // A large session file arrives asynchronously; its cursor is
+            // attached to that request and restored when the result lands.
+            let request = self
+                .pending_opens
+                .iter()
+                .find(|(_, loading)| same_file(&loading.path, &path))
+                .map(|(request, _)| *request);
+            if let Some(request) = request {
+                if let (Ok(l), Ok(c)) = (l.parse::<usize>(), c.parse::<usize>()) {
+                    self.pending_open_cursor.insert(request, (l, c));
+                }
+                restored += 1;
+                continue;
+            }
             // `adopt` may replace the pristine blank buffer rather than append,
             // so "did the list grow" is the wrong test: it is false for the very
             // first file of a session, which is the common case. What counts is
@@ -996,10 +1068,21 @@ impl App {
             return;
         }
         self.index_loading = true;
-        let root = self.cwd.clone();
+        let root = self.index_root();
+        let cwd = self.cwd.clone();
+        let limit = self.config.files.find_files;
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let files = walk_files(&root, INDEX_LIMIT);
+            let files = walk_files(&root, limit)
+                .into_iter()
+                .map(|rel| {
+                    let full = root.join(&rel);
+                    full.strip_prefix(&cwd)
+                        .unwrap_or(&full)
+                        .to_string_lossy()
+                        .to_string()
+                })
+                .collect();
             let _ = tx.send(Job::Index(files));
         });
     }
