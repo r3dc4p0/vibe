@@ -52,6 +52,37 @@ fn atomic_save_preserves_utf16le_bom_and_crlf() {
 }
 
 #[test]
+fn atomic_save_preserves_utf16be_bom_and_crlf() {
+    // The sibling LE test existed from the start; BE was only covered through
+    // the recovery round trip, which is not the same code path as a save.
+    let scratch = Scratch::new();
+    let path = scratch.path().join("utf16be.txt");
+    let text = "one\r\ntwo\r\n";
+    let mut original = vec![0xFE, 0xFF];
+    for unit in text.encode_utf16() {
+        original.extend_from_slice(&unit.to_be_bytes());
+    }
+    fs::write(&path, &original).expect("write fixture");
+
+    let loaded = filesystem::load(&path).expect("load fixture");
+    assert_eq!(loaded.encoding, Encoding::Utf16Be);
+    assert!(loaded.bom, "the big-endian BOM is detected");
+    assert_eq!(loaded.eol, Eol::CrLf);
+    // The buffer is always LF internally; the CRLF lives in `eol` and is
+    // applied again on save.
+    assert_eq!(loaded.text, "one\ntwo\n");
+
+    filesystem::save(&path, &loaded.text, loaded.eol, loaded.encoding, loaded.bom)
+        .expect("save fixture");
+
+    assert_eq!(
+        fs::read(&path).expect("read saved file"),
+        original,
+        "UTF-16 BE BOM and CRLF must survive an unmodified save"
+    );
+}
+
+#[test]
 fn atomic_save_normalises_mixed_line_endings_to_the_dominant_one() {
     let scratch = Scratch::new();
     let path = scratch.file("mixed.txt", "one\r\ntwo\nthree\r\nfour\n");

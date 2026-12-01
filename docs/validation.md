@@ -5,7 +5,7 @@ task ID below; a task either has a regression test, a passing lock test, or an
 explicit future verification method. Statuses describe **current evidence**, not
 intent.
 
-Last updated: 2026-12-01 (Phase 4 packets 4.1/4.2/4.3/4.4/4.5).
+Last updated: 2026-12-01 (Phase 5 audit, Phase 6 documentation, Phase 7 release readiness).
 
 ## Baseline (recorded before any test was added)
 
@@ -56,6 +56,9 @@ the focused tests below were run.
 | Phase 3 overall gate | `cargo test --all-features` **943 passed, 2 ignored, 0 failed**; `cargo fmt --all -- --check` exit 0; strict clippy `--all-targets --all-features -- -D warnings` clean. Review state: self-review plus targeted regressions; independent GLM review of Phase 3 is **outstanding** (provider usage limit) |
 | Phase 4 focused gate | `tests/phase4.rs` 18/18 (section-level config recovery, unknown section/key/field warnings, value warnings, undo cap honoured and default unchanged, error outlives the timeout while info does not, message centre list/clear, palette blocked row + refusal message, bookmark toggle from the palette, Super+C is not text, tab strip keeps the active tab with `…N`, cell-width truncation, startup cursor); `tests/cli.rs` 10/10 (`--`, `+LINE[:COL]`, `--line`/`--column` defaults, malformed jump refused, stdin refused, unknown option names the way out, style spellings); `theme::tests` 7/7 including measured WCAG ratios for the contrast theme |
 | Phase 4 overall gate | `cargo test --all-features` **973 passed, 2 ignored, 0 failed**; fmt clean; strict clippy clean. Not done in this phase and documented as limits: stdin input, read-only mode, `--diff`, automatic diff recomputation, `.gitignore` filtering |
+| Phase 5 domain audit | 19 domains read against the documented promise; `cargo test --all-features` **980 passed, 2 ignored, 0 failed**. Gaps named rather than papered over: the OS pasteboard is never exercised, UTF-16BE has no direct save test, and only `vibe-contrast` has asserted contrast ratios |
+| Phase 6 documentation gate | `tests/docs.rs` 6/6: one version across README, `docs/index.html` and `Cargo.toml`; `docs/commands.md` agrees with the registry on count and ids; every internal anchor in both HTML pages resolves; every README link exists. Published site checked: returns 200 and shows 0.15.0, i.e. it lags `main` by design — nothing was deployed |
+| Phase 7 release readiness | MSRV checked in CI from `Cargo.toml` (1.91, verified locally with `cargo +1.91 check`); `cargo audit` on change and weekly; Windows build+test advisory; `scripts/measure.sh` reproducible startup (9.7 ms median, 15 runs); crate metadata complete; release checklist and changelog written. Nothing pushed, tagged or published |
 | Phase 1 overall gate | **Passed GLM independent review**: no known silent overwrite, force-write conflict, partial replacement or failed-save corruption in reviewed paths. macOS runtime evidence; Windows/non-Unix identity and replacement limits remain explicitly unverified until Phase 7 |
 
 ## Phase checklist
@@ -84,7 +87,7 @@ the focused tests below were run.
 | 4.3 | CLI `--`, `+LINE[:COL]`, `--line`/`--column`, exit codes, warnings | DeepSeek | Complete for the implemented grammar | `src/cli.rs` (extracted from `main.rs` so it is testable); `tests/cli.rs` 10/10 | stdin, read-only and `--diff` deliberately not added — no complete workflow behind them, and `docs/manual.html` says so |
 | 4.4 | Super/Cmd exclusion, bookmark command, terminal-safe fallbacks | DeepSeek | Complete | Super/Hyper/Meta character events are not text (`tests/phase4.rs`); `view.toggleBookmark` reachable from the palette with no default chord; existing Ctrl+K fallback and Ctrl+C copy behaviour unchanged | Self-review |
 | 4.5 | Active tab visible on overflow, display-cell chrome, mixed CR+LF | DeepSeek | Complete | `tab_window` windows around the active tab with `…N` on both sides; `fit` and tab widths measure cells; mixed CR+LF warning was already in `install` | Self-review; contrast work covers the "reasonable target" item with measured pairs |
-| 5+ | Domain audits | TBD | In progress | matrix rows carry test references | pending |
+| 5 | Domain audit of every feature area | DeepSeek | Complete (documentation-level audit) | matrix rows above name the file, the test count and the specific guarantees; three gaps recorded (OS pasteboard, UTF-16BE save, dark/light contrast) | Self-review; no independent review of the audit itself |
 
 ## P0 findings
 
@@ -377,37 +380,43 @@ warnings` both pass after the additions (clippy exit 0).
 
 ## Feature/domain matrix
 
-Only P0 domains are populated. Everything else is **Pending audit**: the existing
-suite may cover parts of it, but this phase did not review those tests or claim
-their guarantees. Each row names the intended first verification method.
+**Audit method.** Every row below was audited by reading the named test files
+against the behaviour the manual and the help screen promise, and by running
+them. The evidence column gives the file, the number of tests in it, and the
+specific guarantees that the test names and bodies actually assert. Where a
+promise is not covered, the row says so under **Gaps** rather than claiming it.
 
-| Domain | P0 tasks | Current evidence | State |
-|---|---|---|---|
-| Startup / CLI | — | `tests/workflow.rs`, `src/main.rs` not audited | Pending audit |
-| Core editing | — | `tests/editing_core.rs` not audited | Pending audit |
-| Clipboard | — | `tests/clipboard.rs` not audited | Pending audit |
-| Autopairs | — | `tests/autopair.rs` not audited | Pending audit |
-| Multicursor | — | `tests/multi_cursor.rs` not audited | Pending audit |
-| Search | `P0-REPLACE-01/02/03` | capped/complete boundary, persistent refusal, captures, multiline, multicursor, undo and refreshed search green; existing large-search suite green | P0 populated; 1.3 complete |
-| Files / tabs | `P0-SAVEAS-01..10`, `P0-SAVEALL-01..03`, `P0-QUITALL-01..09`, `P0-ATOMIC-01..18`, `P0-EXTERNAL-01..06` | Save As/all/quit flows green; atomic primitive, hard-link refusal, symlink preservation, mode/stage failures green | P0 populated; 1.1-1.5 complete |
-| Encodings / EOL | `P0-ATOMIC-05/06/07` | UTF-16 LE BOM + CRLF, mixed CR+LF, permission preservation lock tests; existing unit tests | P0 populated |
-| Recovery | — | `tests/recovery.rs` not audited | Pending audit |
-| Splits / panes | — | `tests/split.rs` not audited | Pending audit |
-| Diff | `P1-DIFF-01..04` | `tests/diff.rs` 24/24; read-only comparison, refusal message, external-change flagging | 3.4 complete |
-| Bookmarks | — | `tests/bookmarks.rs` not audited | Pending audit |
-| Folds | — | `tests/folding.rs` not audited | Pending audit |
-| Navigation | — | `tests/scrolling.rs`, `tests/repeat.rs` not audited; finder/palette evidence under 3.5 | Partially populated; audit pending |
-| UI / rendering | — | `tests/ui_render.rs`, `tests/ui_style.rs` not audited | Pending audit |
-| Terminal lifecycle | `P1-TERM-01..04` | `src/terminal.rs`; `tests/terminal_lifecycle.rs` 4/4 PTY tests | 2.4 complete |
-| Configuration | — | `src/config.rs`; `files.find_files` wired in 3.5, no broader focused regression yet | Partially populated; audit pending |
-| Performance | `P1-PERF-01..03` | Bounded 4-worker loader pool, bounded finder walk and top-k ranking, `MAX_COLD_CATCHUP` window; `benches/core_bench.rs` not audited | 3.2/3.3/3.5 bounded work complete; measurements pending Phase 7 |
-| Documentation | — | `docs/architecture.md` updated for the loader pool, read-only comparison, finder bounds and syntax window | In sync with Phase 3 |
+Statuses: **Audited** = the tests were read and match the documented behaviour;
+**Audited, gap** = covered except for the named case; **Not covered** = no test
+exists and the behaviour is not claimed.
+
+| Domain | Documented promise | Evidence | Status | Gaps |
+|---|---|---|---|---|
+| Startup / CLI | `vibe [opts] [file…]`, `--`, `+LINE[:COL]`, `--line`, `--column`, config/keys/report/smoke flags | `tests/cli.rs` 10 (grammar, `--`, jumps, malformed jump refused, stdin refused, option-lookalike message, style spellings); `tests/workflow.rs` 25 (open missing path, directory reported, reopen focuses, buffers switch); `src/main.rs` smoke path in CI | Audited | `--smoke` is exercised by CI only; no test asserts its exit status in-process |
+| Core editing | typing, Enter/auto-indent, backspace/delete, undo/redo, selection, word motion, Tab, line transforms | `tests/editing_core.rs` 27 (each of the above, CRLF round trip, dirty flag through undo/save, comment toggle per language); `tests/indent.rs` 19 | Audited | Line transforms with multiple carets collapse the others — documented in the manual, not asserted by a test |
+| Clipboard | system → OSC 52 fallback → internal, with a message saying which | `tests/clipboard.rs` 7 (OSC 52 sequence, refusal message when it cannot leave, terminal mode message, cut copies a bare line, setting chooses the channel) | Audited, gap | The real OS pasteboard path is never exercised (tests use `Clipboard::internal_only`); only the terminal and internal channels have runtime evidence |
+| Autopairs | openers pair, closers step over, backspace removes a pair, Enter opens a block, quotes only where a string can start | `tests/autopair.rs` 31 (incl. `don't`, lifetimes, selection surround, one undo step, per-caret pairs, toggle) | Audited | — |
+| Multicursor | stack, add-at-occurrence, Alt+click, typing/Enter/copy reach every caret, one undo | `tests/multi_cursor.rs` 19 (plus per-caret autopair and fold interaction in their own suites) | Audited | Deleting across carets is covered; line commands are not (see Core editing) |
+| Search | incremental, case/word/regex, replace with captures, Replace All complete-or-nothing, capped live scan | `tests/features.rs` 24 (backreferences incl. case-insensitive, whole word, regex replace); `tests/workflow.rs` 25 (find seeding, undo); `tests/search_large.rs` 7 (live cap, commit finds all, wrap, Replace All past the cap); library `search::tests` | Audited | Regex on a very large file is not incremental — documented |
+| Files / tabs | atomic saves, Save As transaction, Save All/Quit All, external changes, tabs | `tests/p0_atomic_save.rs` 14, `p0_save_as.rs` 20, `p0_save_flows.rs` 25, `external_conflict.rs` 15, `workflow.rs` 25, `features.rs` 24 | Audited | Root/owner-dependent paths are not runtime-tested (see item 3 and 8) |
+| Encodings / EOL | UTF-8/UTF-16 with BOM, LF/CRLF/CR preserved, mixed warned, binary refused | `p0_atomic_save` 14 (UTF-16LE and UTF-16BE BOM + CRLF round trip, mixed EOL normalisation), `features.rs` (UTF-16 round trip, CR file, binary refused), `filesystem` unit tests | Audited | — |
+| Recovery | per-process sessions, orphan adoption, format-preserving restore, safe shutdown | `tests/recovery.rs` 25, `recovery_isolation.rs` 28, `app::recovery` 7, `terminal_lifecycle.rs` 5 | Audited | Non-Unix session creation returns `Unsupported`; the Windows path is source-reviewed only |
+| Splits / panes | two panes over one document, independent scroll, focus, mouse | `tests/split.rs` 29 (layout, focus wrap, click mapping, wheel, narrow-window refusal, prompt keeps keyboard) | Audited | — |
+| Diff | read-only comparison, `]`/`[` navigation, external change flagged | `tests/diff.rs` 24 (refusal message, no silent reload, missing disk, cleanup) | Audited | Very large comparison buffers are read synchronously — documented |
+| Bookmarks | gutter click, caption editing, panel across buffers, undo, no dirty flag | `tests/bookmarks.rs` 17 (phantom rows, scroll, undo steps, panel navigation) | Audited | Keyboard-only toggle added in 4.4 (`tests/phase4.rs`) |
+| Folds | fold block/selection/all, arrows step over, click toggles, survives edits, never dirty | `tests/folding.rs` 24 (undo/redo, header deletion, wrap, jump opens, search opens, stacked cursor) | Audited | — |
+| Navigation | scrolling, detached view, wheel, repeat slot, safe prefix layer | `tests/scrolling.rs` 11, `repeat.rs` 10, `safe_prefix.rs` 12, `hints.rs` 14, `mouse.rs` 10 | Audited | — |
+| UI / rendering | topbar, status bar, gutters, overlays, wrap, themes, tiny terminals | `tests/ui_render.rs` 17, `ui_style.rs` 10, `word_wrap.rs` 13, `indent_guides.rs` 9, `keyreport.rs` 19, `phase4.rs` 18 (messages, tabs, cell widths) | Audited | Contrast is measured for `vibe-contrast` only; `vibe-dark`/`vibe-light` are not asserted against a ratio |
+| Terminal lifecycle | staged setup, exactly-once restore, signal handling, keyboard protocol | `terminal_lifecycle.rs` 5 PTY tests (SIGINT/TERM/HUP/QUIT, bridge, panic hook), `terminal::tests` 10 | Audited | One child case is `#[ignore]`d; real terminals beyond the PTY are not exercised |
+| Configuration | defaults, partial files, section-level recovery, diagnostics, limits wired | `config::tests` 9, `tests/phase4.rs` 18 (section recovery, unknown keys, value warnings, undo caps, timeout), `tests/docs.rs` 6 | Audited | `--print-config` exit code is asserted through `Config` and `cli`, not by running the binary |
+| Performance | bounded async loads, bounded finder, bounded lexing, measured hot paths | `tests/loading.rs` 8, `search_large.rs` 7, `palette.rs` 18, `benches/core_bench.rs`, `scripts/measure.sh` | Audited, gap | The 2 GB case advertised earlier was never reproducible and has been removed from every page; no benchmark covers saves (they are synchronous by design) |
+| Documentation | manual, README, command table, anchors, versions | `tests/docs.rs` 6 (version everywhere, command table vs registry, anchors, README links) | Audited | Prose accuracy is a human judgement; the test only catches drift that can be computed |
 
 ## Unresolved issues and decisions needed
 
 1. **Intentionally red tests.** Phase 0 ended with seven failing tests; packets
    1.1, 1.2a, 1.3, 1.4a, 1.4b and 1.4c fixed all seven. `cargo test
-   --all-features` is now **973 passed, 2 ignored, 0 failed** (Phase 4).
+   --all-features` is now **980 passed, 2 ignored, 0 failed** (Phase 5).
 2. **Replace All seam.** `replace_all_with` uses a private
    `replace_all_with_full_limit` seam so tests can inject a small budget; the
    confirming scan probes `full_limit + 1`, so exactly-at-cap proceeds and

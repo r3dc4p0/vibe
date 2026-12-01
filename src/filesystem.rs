@@ -263,19 +263,21 @@ fn detect_encoding(bytes: &[u8], path: &Path) -> Result<(Encoding, bool)> {
 }
 
 fn decode_utf16(body: &[u8], little_endian: bool, path: &Path) -> Result<String> {
-    if body.len() % 2 != 0 {
+    if !body.len().is_multiple_of(2) {
         return Err(Error::UnsupportedEncoding {
             path: path.to_path_buf(),
             encoding: "truncated UTF-16".to_string(),
         });
     }
     let units: Vec<u16> = body
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| {
             if little_endian {
-                u16::from_le_bytes([c[0], c[1]])
+                u16::from_le_bytes(*c)
             } else {
-                u16::from_be_bytes([c[0], c[1]])
+                u16::from_be_bytes(*c)
             }
         })
         .collect();

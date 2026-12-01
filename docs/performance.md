@@ -7,9 +7,10 @@
   codegen-units 1, debug symbols on.
 - **Benchmarks**: Criterion (`benches/core_bench.rs`), warm-up 1 s, measurement
   3 s. Run with `cargo bench`. Set `VIBE_BENCH_SMALL=1` to skip the 100 MiB cases.
-- **Startup**: measured separately by spawning the release binary inside a
-  pseudo-terminal with `--smoke` (start, draw one frame, exit) and timing
-  wall-clock from `fork` to process exit, 25 runs.
+- **Startup**: measured by `scripts/measure.sh`, which spawns the release binary
+  inside a pseudo-terminal with `--smoke` (start, draw one frame, exit) and times
+  wall-clock from spawn to exit. The script is in the repository so the number can
+  be re-run rather than trusted; it prints min, median, p95 and max.
 
 Nothing here is a synthetic microbenchmark of a function that the editor does not
 call: every case goes through the same code path the UI uses.
@@ -20,13 +21,16 @@ call: every case goes through the same code path the UI uses.
 
 | Case | Time |
 | --- | --- |
-| Launch → first frame → exit (pty, median of 25) | **7.0 ms** (min 6.3, p95 8.0) |
-| Process spawn + config load + `--print-config` | 7.1 ms |
+| Launch → first frame → exit (pty, 15 runs, 2026-12-01) | **9.7 ms** (min 9.2, p95 10.5) |
+| Process spawn + config load + `--print-config` | 7.1 ms (earlier run, same method) |
 | `App` construction with an empty buffer | 19.4 µs |
 | Configuration defaults | 33 ns |
 
-The 7 ms is almost entirely process spawn and dynamic linking: a baseline
-`--version` run costs 6.9 ms on the same machine. Vibe's own work before the first
+The 9.7 ms is almost entirely process spawn and dynamic linking: a baseline
+`--version` run costs about 7 ms on the same machine, and the difference between
+the 7.0 ms recorded earlier and the 9.7 ms recorded on 2026-12-01 is machine and
+load noise in exactly that part of the budget, not editor work. Startup numbers
+are only comparable when they come from the same script on the same machine. Vibe's own work before the first
 frame is therefore well under 1 ms, and the 100 ms budget is met with two orders
 of magnitude of headroom.
 

@@ -60,7 +60,8 @@ fn the_version_is_the_same_everywhere_it_is_published() {
                     .collect();
                 if candidate.split('.').count() == 3 {
                     assert_eq!(
-                        candidate, version,
+                        candidate,
+                        version,
                         "{page}:{} says v{candidate}, the crate is {version}",
                         i + 1
                     );
