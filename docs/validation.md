@@ -5,7 +5,7 @@ task ID below; a task either has a regression test, a passing lock test, or an
 explicit future verification method. Statuses describe **current evidence**, not
 intent.
 
-Last updated: 2026-12-01 (Phase 3 packets 3.1/3.2/3.3/3.4/3.5).
+Last updated: 2026-12-01 (Phase 4 packets 4.1/4.2/4.3/4.4/4.5).
 
 ## Baseline (recorded before any test was added)
 
@@ -54,6 +54,8 @@ the focused tests below were run.
 | Phase 3.4 focused gate | `tests/diff.rs` 24/24 (mutating command refused with a visible message, external change flagged instead of reloaded, row list and text stay in step) |
 | Phase 3.5 focused gate | `tests/palette.rs` 18/18 (indexing placeholder, recents first and deduplicated, `files.find_root` honoured, cap reported); `fuzzy::tests` 9/9 (top-k selection, zero and oversized limits) |
 | Phase 3 overall gate | `cargo test --all-features` **943 passed, 2 ignored, 0 failed**; `cargo fmt --all -- --check` exit 0; strict clippy `--all-targets --all-features -- -D warnings` clean. Review state: self-review plus targeted regressions; independent GLM review of Phase 3 is **outstanding** (provider usage limit) |
+| Phase 4 focused gate | `tests/phase4.rs` 18/18 (section-level config recovery, unknown section/key/field warnings, value warnings, undo cap honoured and default unchanged, error outlives the timeout while info does not, message centre list/clear, palette blocked row + refusal message, bookmark toggle from the palette, Super+C is not text, tab strip keeps the active tab with `…N`, cell-width truncation, startup cursor); `tests/cli.rs` 10/10 (`--`, `+LINE[:COL]`, `--line`/`--column` defaults, malformed jump refused, stdin refused, unknown option names the way out, style spellings); `theme::tests` 7/7 including measured WCAG ratios for the contrast theme |
+| Phase 4 overall gate | `cargo test --all-features` **973 passed, 2 ignored, 0 failed**; fmt clean; strict clippy clean. Not done in this phase and documented as limits: stdin input, read-only mode, `--diff`, automatic diff recomputation, `.gitignore` filtering |
 | Phase 1 overall gate | **Passed GLM independent review**: no known silent overwrite, force-write conflict, partial replacement or failed-save corruption in reviewed paths. macOS runtime evidence; Windows/non-Unix identity and replacement limits remain explicitly unverified until Phase 7 |
 
 ## Phase checklist
@@ -77,7 +79,12 @@ the focused tests below were run.
 | 3.3 | Syntax state cache correctness and bounded cold path | DeepSeek | Complete | `syntax::tests` 14/14; `MAX_COLD_CATCHUP` 2 048-line window instead of whole-file lexing on a cold jump | Self-review; approximate highlighting above a cold window is documented |
 | 3.4 | Read-only comparison: refuse mutating commands, flag external changes, no silent reload | DeepSeek | Complete | `Command::allowed_in_diff` allowlist, palette Open/Compare blocked, `watch.rs` flags instead of reloading; `tests/diff.rs` 24/24 | Self-review; automatic recomputation was chosen over blocking only, see architecture |
 | 3.5 | Bounded file finder, visible indexing/limit state, `files.find_root`, top-k ranking | DeepSeek | Complete | `tests/palette.rs` 18/18; `fuzzy::tests` 9/9; `FileSettings::find_files` (default 50 000, clamped 1..=1 000 000) replaces the hard-coded cap | Self-review; no `.gitignore` engine — fixed skip list documented as the fallback |
-| 4+ | Domain audits | TBD | Not started | matrix rows marked Pending audit | pending |
+| 4.1 | Persistent errors, message timeout, keyboard message centre, contextual palette rows | DeepSeek | Complete | `tests/phase4.rs`: error survives a zero timeout while info expires, history keeps old messages out of the toast stack, the centre lists level+age and clears with `c`, palette rows say "close the comparison first (Esc)" and selecting one refuses instead of editing | Self-review |
+| 4.2 | Config diagnostics, undo caps, ANSI colour names, contrast theme | DeepSeek | Complete | `Config::from_toml` recovers per section; unknown sections/keys/fields, bad theme/clipboard/chord/command/colour all warn; `--print-config`/`--list-keys` print warnings to stderr and exit 2; `max_undo_entries`/`max_undo_mb` applied through `App::adopt` and `blank_document`; 16 ANSI names parse; `vibe-contrast` passes measured WCAG ratios | Self-review |
+| 4.3 | CLI `--`, `+LINE[:COL]`, `--line`/`--column`, exit codes, warnings | DeepSeek | Complete for the implemented grammar | `src/cli.rs` (extracted from `main.rs` so it is testable); `tests/cli.rs` 10/10 | stdin, read-only and `--diff` deliberately not added — no complete workflow behind them, and `docs/manual.html` says so |
+| 4.4 | Super/Cmd exclusion, bookmark command, terminal-safe fallbacks | DeepSeek | Complete | Super/Hyper/Meta character events are not text (`tests/phase4.rs`); `view.toggleBookmark` reachable from the palette with no default chord; existing Ctrl+K fallback and Ctrl+C copy behaviour unchanged | Self-review |
+| 4.5 | Active tab visible on overflow, display-cell chrome, mixed CR+LF | DeepSeek | Complete | `tab_window` windows around the active tab with `…N` on both sides; `fit` and tab widths measure cells; mixed CR+LF warning was already in `install` | Self-review; contrast work covers the "reasonable target" item with measured pairs |
+| 5+ | Domain audits | TBD | In progress | matrix rows carry test references | pending |
 
 ## P0 findings
 
@@ -400,7 +407,7 @@ their guarantees. Each row names the intended first verification method.
 
 1. **Intentionally red tests.** Phase 0 ended with seven failing tests; packets
    1.1, 1.2a, 1.3, 1.4a, 1.4b and 1.4c fixed all seven. `cargo test
-   --all-features` is now **943 passed, 2 ignored, 0 failed** (Phase 3).
+   --all-features` is now **973 passed, 2 ignored, 0 failed** (Phase 4).
 2. **Replace All seam.** `replace_all_with` uses a private
    `replace_all_with_full_limit` seam so tests can inject a small budget; the
    confirming scan probes `full_limit + 1`, so exactly-at-cap proceeds and

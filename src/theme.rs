@@ -351,6 +351,10 @@ impl Theme {
         match name.to_ascii_lowercase().as_str() {
             "dark" | "vibe-dark" | "default" => Some(Self::dark()),
             "light" | "vibe-light" => Some(Self::light()),
+            // A palette for people who cannot read the default one: every text
+            // colour here clears WCAG AA against the surface it is drawn on,
+            // and the body text clears AAA.
+            "contrast" | "vibe-contrast" | "high-contrast" => Some(Self::high_contrast()),
             // The names from before the rename. The configuration file moves
             // with the directory, so it still says `theme = "vela-dark"`, and
             // an unknown name would fall back to the default and silently turn
@@ -363,7 +367,92 @@ impl Theme {
 
     /// Names of the built-in themes.
     pub fn builtin_names() -> &'static [&'static str] {
-        &["vibe-dark", "vibe-light"]
+        &["vibe-dark", "vibe-light", "vibe-contrast"]
+    }
+
+    /// A palette built for legibility rather than for taste.
+    ///
+    /// Same layout, same accents, no colour that exists only to be subtle:
+    /// black background, white text, and every dim shade lifted until it clears
+    /// WCAG AA on the surface behind it. The contrast ratios are asserted in
+    /// `theme::tests::the_contrast_theme_is_actually_high_contrast`, because a
+    /// theme that claims accessibility without measuring it is a theme that
+    /// will drift.
+    pub fn high_contrast() -> Self {
+        let mut t = Self::dark();
+        t.name = "vibe-contrast".to_string();
+        t.dark = true;
+
+        t.bg = Color::Rgb(0x00, 0x00, 0x00);
+        t.fg = Color::Rgb(0xff, 0xff, 0xff);
+        t.dim = Color::Rgb(0xc0, 0xc0, 0xc0);
+
+        t.gutter_fg = Color::Rgb(0xb0, 0xb0, 0xb0);
+        t.gutter_active_fg = Color::Rgb(0xff, 0xd7, 0x5f);
+        t.gutter_bg = Color::Rgb(0x00, 0x00, 0x00);
+
+        t.topbar_bg = Color::Rgb(0x00, 0x00, 0x00);
+        t.topbar_fg = Color::Rgb(0xff, 0xff, 0xff);
+        t.topbar_accent = Color::Rgb(0x7f, 0xd7, 0xff);
+
+        t.tab_active_bg = Color::Rgb(0x00, 0x00, 0x00);
+        t.tab_active_fg = Color::Rgb(0xff, 0xff, 0xff);
+        t.tab_inactive_bg = Color::Rgb(0x1a, 0x1a, 0x1a);
+        t.tab_inactive_fg = Color::Rgb(0xd0, 0xd0, 0xd0);
+
+        t.statusbar_bg = Color::Rgb(0x00, 0x00, 0x00);
+        t.statusbar_fg = Color::Rgb(0xff, 0xff, 0xff);
+        t.statusbar_accent = Color::Rgb(0x7f, 0xd7, 0xff);
+        t.statusbar_away = Color::Rgb(0xff, 0xd7, 0x5f);
+        t.pill_bg = Color::Rgb(0x1a, 0x1a, 0x1a);
+
+        t.hint_bg = Color::Rgb(0x1a, 0x1a, 0x1a);
+        t.hint_fg = Color::Rgb(0xd0, 0xd0, 0xd0);
+
+        t.selection_bg = Color::Rgb(0x00, 0x5f, 0x87);
+        t.selection_fg = Color::Rgb(0xff, 0xff, 0xff);
+        t.cursor_line_bg = Color::Rgb(0x14, 0x14, 0x14);
+        t.cursor_fg = Color::Rgb(0x00, 0x00, 0x00);
+        t.cursor_bg = Color::Rgb(0xff, 0xff, 0xff);
+
+        t.match_bg = Color::Rgb(0x7a, 0x5c, 0x00);
+        t.match_fg = Color::Rgb(0xff, 0xff, 0xff);
+        t.current_match_bg = Color::Rgb(0xb0, 0x85, 0x00);
+
+        t.border = Color::Rgb(0x80, 0x80, 0x80);
+        t.line = Color::Rgb(0x55, 0x55, 0x55);
+        t.mark = Color::Rgb(0xff, 0xd7, 0x5f);
+        t.overlay_bg = Color::Rgb(0x0a, 0x0a, 0x0a);
+        t.overlay_sel_bg = Color::Rgb(0x00, 0x5f, 0x87);
+        t.overlay_sel_fg = Color::Rgb(0xff, 0xff, 0xff);
+        t.overlay_title = Color::Rgb(0x7f, 0xd7, 0xff);
+
+        t.error = Color::Rgb(0xff, 0x80, 0x80);
+        t.warn = Color::Rgb(0xff, 0xd7, 0x5f);
+        t.info = Color::Rgb(0x7f, 0xd7, 0xff);
+        t.success = Color::Rgb(0x7d, 0xff, 0x9e);
+
+        t.bracket_match = Color::Rgb(0xff, 0xd7, 0x5f);
+        t.indent_guide = Color::Rgb(0x5a, 0x5a, 0x5a);
+
+        t.diff_add_bg = Color::Rgb(0x0d, 0x2f, 0x16);
+        t.diff_del_bg = Color::Rgb(0x3a, 0x0f, 0x14);
+        t.diff_filler_bg = Color::Rgb(0x10, 0x10, 0x10);
+
+        t.syntax = SyntaxColors {
+            keyword: Color::Rgb(0xff, 0x9e, 0xe6),
+            type_: Color::Rgb(0x7f, 0xd7, 0xff),
+            constant: Color::Rgb(0xff, 0xd7, 0x5f),
+            function: Color::Rgb(0x7d, 0xff, 0xd7),
+            string: Color::Rgb(0x9d, 0xff, 0x8a),
+            number: Color::Rgb(0xff, 0xd7, 0x5f),
+            comment: Color::Rgb(0xb0, 0xb0, 0xb0),
+            operator: Color::Rgb(0xff, 0xff, 0xff),
+            punctuation: Color::Rgb(0xd8, 0xd8, 0xd8),
+            attribute: Color::Rgb(0xff, 0xff, 0xff),
+            heading: Color::Rgb(0x7f, 0xd7, 0xff),
+        };
+        t
     }
 
     /// Apply `key = "#rrggbb"` overrides from configuration.
@@ -538,5 +627,68 @@ mod tests {
         assert!(dark.dark && !light.dark);
         assert!(Theme::by_name("light").is_some());
         assert!(Theme::by_name("missing").is_none());
+    }
+
+    /// WCAG relative luminance of a colour, or `None` for a non-RGB one.
+    fn luminance(c: Color) -> Option<f64> {
+        let Color::Rgb(r, g, b) = c else {
+            return None;
+        };
+        let channel = |v: u8| {
+            let v = f64::from(v) / 255.0;
+            if v <= 0.039_28 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        Some(0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b))
+    }
+
+    fn contrast(a: Color, b: Color) -> f64 {
+        let (a, b) = (luminance(a).expect("rgb"), luminance(b).expect("rgb"));
+        let (hi, lo) = if a > b { (a, b) } else { (b, a) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn the_contrast_theme_is_actually_high_contrast() {
+        // Measured, not claimed. 7:1 is WCAG AAA for body text and 4.5:1 is AA
+        // for everything else; both are checked against the surface each colour
+        // is actually drawn on.
+        let t = Theme::high_contrast();
+        let pairs = [
+            ("fg on bg", t.fg, t.bg, 7.0),
+            ("dim on bg", t.dim, t.bg, 7.0),
+            ("line numbers on gutter", t.gutter_fg, t.gutter_bg, 7.0),
+            ("inactive tab", t.tab_inactive_fg, t.tab_inactive_bg, 4.5),
+            ("status bar", t.statusbar_fg, t.statusbar_bg, 7.0),
+            ("hints", t.hint_fg, t.hint_bg, 4.5),
+            ("selection", t.selection_fg, t.selection_bg, 4.5),
+            (
+                "selected palette row",
+                t.overlay_sel_fg,
+                t.overlay_sel_bg,
+                4.5,
+            ),
+            ("comments", t.syntax.comment, t.bg, 4.5),
+            ("keywords", t.syntax.keyword, t.bg, 4.5),
+            ("strings", t.syntax.string, t.bg, 4.5),
+            ("errors", t.error, t.bg, 4.5),
+            ("warnings", t.warn, t.bg, 4.5),
+            ("info", t.info, t.bg, 4.5),
+            ("success", t.success, t.bg, 4.5),
+        ];
+        for (what, fg, bg, minimum) in pairs {
+            let ratio = contrast(fg, bg);
+            assert!(
+                ratio >= minimum,
+                "{what}: {ratio:.2}:1 is below the {minimum}:1 floor"
+            );
+        }
+        assert_eq!(
+            Theme::by_name("vibe-contrast").map(|t| t.name),
+            Some("vibe-contrast".to_string())
+        );
     }
 }

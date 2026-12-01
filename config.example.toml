@@ -75,7 +75,9 @@ restore_session = false
 clipboard = "auto"
 
 [ui]
-# "vibe-dark" or "vibe-light". Individual colours can be overridden in [colors].
+# "vibe-dark", "vibe-light" or "vibe-contrast" (a measured high-contrast
+# palette for legibility over taste). Individual colours can be overridden in
+# [colors].
 theme = "vibe-dark"
 # Show the contextual shortcut hints on the last row.
 show_hints = true
