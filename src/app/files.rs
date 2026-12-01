@@ -352,6 +352,7 @@ impl App {
             return;
         }
         let id = self.buffers[idx].id();
+        self.recovery_buffer_closed(id);
         self.syntax_cache.remove(&id);
         self.untrack_path(id);
         self.buffers.remove(idx);
@@ -359,6 +360,7 @@ impl App {
         self.after_buffer_removed(idx);
         if self.buffers.is_empty() {
             if self.quit_pending {
+                self.clean_exit = true;
                 self.running = false;
             } else {
                 self.buffers.push(Document::untitled());
@@ -603,11 +605,13 @@ impl App {
         };
         match result {
             Ok(outcome) => {
+                let id = self.buffers[idx].id();
                 let doc = &mut self.buffers[idx];
                 doc.mark_saved();
                 let meta = filesystem::metadata_of(path);
                 doc.set_disk_meta(meta.map(|m| m.0), meta.map(|m| m.1));
                 doc.set_externally_modified(false);
+                self.recovery_buffer_clean(id);
                 self.add_recent(path);
                 self.success(format!(
                     "Saved {} ({} bytes)",
@@ -790,6 +794,7 @@ impl App {
         doc.set_disk_meta(loaded.mtime, Some(loaded.len));
         doc.mark_saved();
         let id = doc.id();
+        self.recovery_buffer_clean(id);
         // The lexer state describes text that no longer exists.
         self.syntax_cache.remove(&id);
         self.brackets_cache = None;
@@ -827,6 +832,7 @@ impl App {
             });
             return;
         }
+        self.clean_exit = true;
         self.running = false;
     }
 
@@ -871,6 +877,7 @@ impl App {
     }
 
     pub(crate) fn quit_now(&mut self) {
+        self.clean_exit = true;
         self.running = false;
         self.quit_pending = true;
     }

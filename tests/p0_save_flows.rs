@@ -16,7 +16,7 @@
 mod common;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use common::*;
 use crossterm::event::KeyCode;
@@ -37,8 +37,14 @@ fn confirm(app: &mut App) -> &Confirm {
     }
 }
 
-fn snapshot_file(data: &Path) -> PathBuf {
-    data.join("recovery").join("recovery")
+fn has_recovery_session(data: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(data.join("recovery-v2")) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false)
+            && entry.file_name() != ".quarantine"
+    })
 }
 
 fn app_with_data(dir: &Path, data: &Path, config: Config) -> App {
@@ -699,16 +705,15 @@ fn failed_quit_all_keeps_the_recovery_snapshot() {
     dirty(&mut app.buffers[0], "one ");
     dirty(&mut app.buffers[1], "two ");
     app.snapshot_now();
-    let snapshot = snapshot_file(&data);
-    assert!(snapshot.exists(), "fixture snapshot was written");
+    assert!(has_recovery_session(&data), "fixture snapshot was written");
 
     fs::write(&first, "external first\n").expect("external write");
     app.request_quit(true);
 
     assert!(app.running);
     assert!(
-        snapshot.exists(),
-        "a stopped Quit All is not a clean shutdown; the snapshot stays"
+        has_recovery_session(&data),
+        "a stopped Quit All is not a clean shutdown; the session stays"
     );
     assert_eq!(app.unsaved_count(), 2);
 }

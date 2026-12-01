@@ -62,6 +62,8 @@ pub enum Job {
         ticket: crate::search::Ticket,
         result: Result<crate::search::Scan, crate::Error>,
     },
+    /// A recovery worker failure that the UI must surface.
+    Recovery(recovery::RecoveryEvent),
 }
 
 /// Cached bracket pair for the active buffer: (buffer id, revision, cursor,
@@ -104,10 +106,13 @@ pub struct App {
     /// Empty in headless runs, which must never read or write the user's
     /// profile — that is what keeps the integration tests deterministic.
     pub data_dir: PathBuf,
-    /// The generation the last recovery snapshot was written from.
-    snapshot_generation: u64,
-    /// When that snapshot was written, for the debounce.
-    snapshot_at: Option<Instant>,
+    /// Per-App v2 recovery session, bounded worker and per-buffer generations.
+    recovery: recovery::RecoveryState,
+    /// True when the quit flow reached a clean exit (save/discard prompts done).
+    clean_exit: bool,
+    /// True when the event loop stopped on an error; recovery must not be
+    /// treated as a clean shutdown.
+    recovery_abort: bool,
 
     tx: Sender<Job>,
     rx: Receiver<Job>,
@@ -274,8 +279,9 @@ impl App {
             panes: Vec::new(),
             active_pane: 0,
             data_dir: platform::data_dir(),
-            snapshot_generation: 0,
-            snapshot_at: None,
+            recovery: recovery::RecoveryState::default(),
+            clean_exit: false,
+            recovery_abort: false,
             config,
             theme,
             keymap: Keymap::defaults(),
@@ -453,12 +459,14 @@ impl App {
                     }
                     Err(e) => {
                         log_error!("event read failed: {e}");
+                        self.recovery_abort = true;
                         break;
                     }
                 },
                 Ok(false) => {}
                 Err(e) => {
                     log_error!("event poll failed: {e}");
+                    self.recovery_abort = true;
                     break;
                 }
             }
@@ -531,6 +539,7 @@ impl App {
                         }
                     }
                 }
+                Job::Recovery(event) => self.handle_recovery_event(event),
             }
         }
         // Files that other programs wrote while the frame was being drawn.
@@ -540,16 +549,16 @@ impl App {
     /// Finish the session: persist what should persist, drop what should not.
     ///
     /// Public so a test — or a future front end — can end a session without
-    /// going through the event loop.
+    /// going through the event loop. The recovery namespace is removed only
+    /// when the quit flow reached a clean exit (or nothing is unsaved) and the
+    /// loop did not stop on an I/O error.
     pub fn shutdown(&mut self) {
         self.save_recent();
         if self.config.editor.restore_session {
             self.save_session();
         }
-        // A clean exit means the user was asked about the unsaved buffers and
-        // answered. Keeping a copy would make "discard" a lie; what a crash
-        // leaves behind is the case that never got to ask.
-        self.clear_snapshot();
+        let clean = !self.recovery_abort && (self.clean_exit || !self.has_unsaved());
+        self.shutdown_recovery(clean);
     }
 
     // ---------------------------------------------------------------- events

@@ -511,54 +511,48 @@ screenful of any real file. The status bar names the result — `Spaces: 2`,
 `Tabs` — because a detected style can disagree with the settings, and that is
 the only place which one is in force is visible.
 
-### Crash recovery is a snapshot, not a journal
+### Crash recovery is versioned and per-process
 
 Atomic saves protect the file being written. They do nothing for changes that
 were never written, and that is the failure an editor cannot apologise for — so
-every modified buffer is copied into a snapshot under the data directory
-(`recovery/recovery`), a second and a half after the change that made it dirty.
+every modified buffer is published into a private recovery session under the
+data directory (`<data-dir>/recovery-v2`), a second and a half after the change
+that made it dirty.
 
 Three decisions carry it:
 
-- **A clean exit deletes the snapshot.** By then the user has been asked whether
-  to save, and a "discard" that quietly keeps a copy is a lie. What survives is
-  exactly the exit that had no chance to ask: a crash, a `kill`, a terminal that
-  went away. A panic unwinds out of the event loop, so `shutdown` never runs and
-  the snapshot stays — which is the right bias.
-- **The write is debounced, not per keystroke.** Copying eight megabytes on
-  every character would be felt; copying it once the typing stops is not. The
-  event loop calls `maybe_snapshot` every iteration, and a fingerprint of
-  `(id, revision, dirty)` per buffer says whether anything actually changed —
-  no hook on each of the paths that can dirty a buffer.
-- **A record the disk has overtaken is skipped.** Each record carries the file's
-  mtime and length as they were when the buffer was loaded or saved. If either
-  has moved, the file was written after the snapshot was taken: the disk holds
-  everything the record knows, and applying it would go backwards.
+- **A clean exit removes only this App's session.** By then the user has been
+  asked whether to save, and a "discard" that quietly keeps a copy is a lie. What
+  survives is exactly the exit that had no chance to ask: a crash, a `kill`, a
+  terminal that went away, or an event-loop I/O error. Dropping an `App` and the
+  event-poll error path both stop the worker but leave the namespace.
+- **The write is debounced, asynchronous and bounded.** The event loop calls
+  `maybe_snapshot`, which compares a per-buffer fingerprint covering revision,
+  dirty state, path, cursor, disk baseline and format, then freezes an O(1)
+  document snapshot. One named worker expands and writes the text off the UI
+  thread. At most one pending full text per buffer is kept; a newer request
+  replaces the older one, and stale generations are skipped. There is no
+  unbounded thread or full-text queue, and no 8 MiB exclusion.
+- **A restored record carries the baseline it was based on.** A recovered buffer
+  is dirty even when the disk has changed or disappeared; its saved baseline is
+  the record's mtime/length, so the existing Save conflict flow asks before
+  overwriting a newer disk version. The recovered text is never silently
+  discarded, and encoding, EOL, BOM and cursor are restored with it.
 
-Recovery writes the state straight back before returning. Between reading the
-snapshot and the first timer-driven write, the recovered buffers exist only in
-memory — and `--smoke` exits without ever reaching the event loop, so it would
-otherwise read the snapshot, apply it, and drop it on the floor. Writing back is
-atomic, so the old file is replaced in one step rather than cleared and
-rewritten.
-
-Buffers over `recovery::LIMIT` (8 MiB) are not copied — rewriting a hundred
-megabytes every couple of seconds would be a stutter — but the record keeps the
-path and says so, and the startup message names the file rather than silently
-dropping it. The format is length-prefixed (`flags line col mtime len path_len
-text_len`, then the bytes) so a path with a tab or a newline cannot be misread,
-and a truncated file yields the records that were complete.
+`snapshot_now` remains the explicit test/checkpoint path: it queues the current
+state, waits for the worker acknowledgement, and surfaces worker failures as
+messages.
 
 #### Recovery v2: isolated per-process storage
 
-That v1 snapshot is one file per data directory, so two live editors overwrite
-each other and nothing can say which one still owns the file. Phase 2 adds a v2
-store *alongside* the legacy codec; the App still uses v1 until a later packet
-integrates them.
+The legacy v1 snapshot is one file per data directory, so two live editors
+overwrite each other and nothing can say which one still owns the file. The App
+production path now uses the v2 store; the v1 codec and reader remain as
+migration fixtures and are not deleted.
 
 The v2 root is private (`0700`) and contains one directory per session, a
-`.quarantine` namespace, and nothing shared. The App integration packet should
-use a distinct directory such as `<data-dir>/recovery-v2`, leaving the legacy
+`.quarantine` namespace, and nothing shared. The App uses
+`<data-dir>/recovery-v2`, leaving the legacy
 `<data-dir>/recovery/recovery` file untouched:
 
 ```text
@@ -613,6 +607,32 @@ use a distinct directory such as `<data-dir>/recovery-v2`, leaving the legacy
   are idempotent, report partial failures, and never use PID existence. Dropping
   or crashing a session releases the lock and deliberately leaves the records for
   discovery. There is no v2 equivalent of the global `clear`.
+
+The App creates exactly one locked session lazily when persistence is on. Each
+dirty buffer is keyed by `doc.id()` and published with a monotonically increasing
+generation; saving, reloading or closing the tab queues a per-buffer removal.
+Closing a tab therefore supersedes any older pending publication, and a record
+is never removed by another session.
+
+At startup the App discovers orphans while its own lock excludes the live
+session. Sessions are considered newest-first: for each orphan it adopts the
+records into buffers, publishes the replacements into the live session durably,
+and only then calls `consume_orphan`. `Busy` leaves the session alone;
+`Vanished` is success; consume errors are shown and leave the data in place.
+Identical records already adopted in this start are deduped and their older
+session consumed; a conflicting older version is left intact with a visible
+warning. A crash between publish and consume can leave an older namespace to be
+adopted again, but cannot lose a published record. Quarantine and discovery
+issues are logged and surfaced in the status messages.
+
+A successful shutdown drains and joins the worker first, then removes the
+session without queueing discarded/saved state again. A forced or aborted
+shutdown queues the current in-memory state before draining, so an edit inside
+the debounce window is kept, then leaves the namespace for the next start.
+Worker publish/remove failures are retried a bounded three times and reported
+through the normal message channel; a missing or disconnected worker is surfaced
+through the same App error path and through shutdown diagnostics. The previous
+atomic record stays valid until a replacement succeeds.
 
 The legacy v1 file remains readable and is not deleted by any v2 operation.
 
@@ -882,7 +902,7 @@ observes a swallowed key — by pressing it and watching nothing change.
 | Features | `tests/features.rs`: reload (and the confirmation that guards it), recents, session restore, binary refusal, a key override, quick open, trim, regex backreferences, whole-word, UTF-16 and CR round trips, the display toggles, a colour override and the document statistics |
 | Indentation | `tests/indent.rs`: a two-space file indents by two and a tab file by a tab, the file beats the settings, a new buffer uses them, `detect_indent = false` turns it off, a file with no indentation falls back, the status bar names the style, Enter and the pair expansion use the file's width, dedent removes one of its levels, two buffers in one session keep their own styles, and the `Ctrl+Shift+I` menu opens on the current style, offers tabs and the three common widths, sends "Other width…" to the width prompt, refuses a bad width without closing, and cancels on Esc |
 | Typing | `tests/autopair.rs`: every bracket pairs with the caret inside, a closer is stepped over rather than doubled, a selection is surrounded and stays selected (so it can be surrounded again), backspace removes an empty pair whole, Enter opens a bracket pair onto three lines (and does not touch a quote), quotes stay punctuation after a word or `&`, a paste is never completed, one undo removes a pair, `Ctrl+Shift+A` turns the rules off and on, and each of these holds at every caret |
-| Recovery | `tests/recovery.rs`: an unsaved buffer survives a crash with its text and cursor, a clean exit discards the snapshot, a saved buffer is not recovered, an untitled buffer comes back untitled, a file written after the snapshot wins over the copy, a snapshot is applied once, and nothing is written without persistence. `tests/recovery_isolation.rs`: two sessions keep separate records for one path, shutdown removes only its own namespace, dropped sessions stay discoverable, a locked session is excluded even when its heartbeat is stale, an isolated child process holding a live session is excluded and then recovered after an abnormal exit, heartbeat is explicit, records do not depend on a manifest list, >8 MiB text and UTF-16/BE/EOL/BOM/non-UTF-8 paths round-trip, corrupt/unknown/truncated data and real `.<hex>.rec.tmp-*` leftovers are quarantined and reported while valid data survives, `consume_orphan` returns Busy for a live session, refuses a wrong creation time or corrupt manifest without deleting, and then consumes and vanishes, malformed names and symlinks are not followed, Unix modes are `0700`/`0600`, and v1 data is untouched |
+| Recovery | `tests/recovery.rs`: an App crash and an actual child-process crash both recover unsaved text and cursor; a clean exit removes only the live session; a saved buffer is not recovered; untitled and named buffers come back; external changes and deleted files are recovered dirty with a conflict instead of being discarded; UTF-16LE/BE with BOM and CRLF, >8 MiB text, two Apps in one root, saving/closing one buffer removing only its record, orphan adoption publishing before consume, active foreign sessions left alone, repeated adoption not duplicating a tab, dirty shutdown retaining, and quarantined data reported visibly. `src/app/recovery.rs` unit tests cover retry-with-previous-record, latest edits winning, and fingerprint coverage. `tests/recovery_isolation.rs` covers the storage layer: locks, consume identity, quarantine, modes, temp shapes, non-UTF-8 paths, and v1 data untouched |
 | Panes | `tests/split.rs`: two panes of equal width with a divider between them, one buffer at two scroll positions, an edit visible in both panes, two buffers in two panes, click-to-focus, closing a pane and the refusal to close the last one, a closed buffer leaving no dangling pane index, and a split refused when the panes would be too narrow |
 | Drawing styles | `tests/ui_style.rs`: both styles render the same words, the pixel style frames panels in hairlines where the block style boxes them, a title breaks its own rule, no row is spent on a border and no bar is underlined, and the toggle is announced |
 | Invariants | `tests/property.rs` with proptest: undo symmetry, cursor bounds (with and without wrapping), search range validity, wrap partitioning and round trips, save/load round trips |
