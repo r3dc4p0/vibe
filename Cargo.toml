@@ -2,12 +2,15 @@
 name = "vibe"
 version = "0.15.1"
 edition = "2021"
-rust-version = "1.82"
+rust-version = "1.91"
 description = "Vibe — a modern, fast terminal text editor with familiar keyboard shortcuts"
 license = "MIT"
 keywords = ["editor", "tui", "terminal", "text"]
 categories = ["command-line-utilities", "text-editors"]
 readme = "README.md"
+repository = "https://github.com/r3dc4p0/vibe"
+homepage = "https://r3dc4p0.github.io/vibe/"
+documentation = "https://r3dc4p0.github.io/vibe/manual.html"
 
 [[bin]]
 name = "vibe"

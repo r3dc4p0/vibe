@@ -53,3 +53,48 @@ jobs:
 
       - name: Release build
         run: cargo build --release
+
+  # The declared MSRV, checked rather than assumed. `rust-version` in Cargo.toml
+  # is a promise; a dependency bump that quietly raises the floor is exactly the
+  # kind of change that goes unnoticed until a user cannot build.
+  msrv:
+    name: MSRV
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read the declared MSRV
+        id: msrv
+        run: |
+          version=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Cargo.toml declares $version"
+      - name: Install Rust ${{ steps.msrv.outputs.version }}
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: msrv
+      - name: Check
+        run: cargo check --all-features
+
+  # Windows is not a supported platform yet: the save/replace and recovery paths
+  # have platform-specific code that has never seen real use. The job runs so the
+  # claim "built on Windows in CI" is true, and is allowed to fail until the
+  # platform is actually supported — a red advisory job is information, a green
+  # one would be a claim we cannot back.
+  windows:
+    name: Windows (advisory)
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --all-features
+      - name: Test
+        run: cargo test --all-features
