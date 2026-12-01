@@ -121,7 +121,7 @@ sample counts are recorded in [docs/performance.md](docs/performance.md).
 
 | Operation | Measured |
 | --- | --- |
-| Cold start, process to first frame | **9.7 ms** median of 15 |
+| Cold start, process to first frame | **32.5 ms** median of 25 |
 | Open 1 MiB | **1.3 ms** |
 | Open 100 MiB | **136 ms** |
 | Full scan of 100 MiB, no match | **23 ms** |

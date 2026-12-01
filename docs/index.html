@@ -842,7 +842,7 @@
       <div class="grid">
         <article class="card">
           <h3>Opens before you blink</h3>
-          <p>9.7&nbsp;ms from process spawn to first frame, measured end to end with <span class="inline-code">scripts/measure.sh</span> &mdash; spawn, dynamic linking and one frame, because that is what you wait for. A rope buffer with O(1) snapshots keeps typing at <span class="inline-code">0.3&nbsp;&micro;s</span> per keystroke, even in a 1&nbsp;MiB file.</p>
+          <p>32&nbsp;ms from process spawn to first frame, measured end to end with <span class="inline-code">scripts/measure.sh</span> &mdash; spawn, dynamic linking, terminal setup and one frame, because that is what you wait for. A rope buffer with O(1) snapshots keeps typing at <span class="inline-code">0.3&nbsp;&micro;s</span> per keystroke, even in a 1&nbsp;MiB file.</p>
         </article>
 
         <article class="card">
@@ -916,7 +916,7 @@
   <section style="padding:0">
     <div class="wrap" style="max-width:1180px">
       <div class="numbers" style="border-radius:10px; border-left:1px solid var(--line-soft); border-right:1px solid var(--line-soft); overflow:hidden">
-        <div class="stat"><div class="val"><em>9.7</em> ms</div><div class="lbl">cold start</div></div>
+        <div class="stat"><div class="val"><em>32</em> ms</div><div class="lbl">cold start</div></div>
         <div class="stat"><div class="val"><em>1.3</em> ms</div><div class="lbl">open a 1 MiB file</div></div>
         <div class="stat"><div class="val"><em>23</em> ms</div><div class="lbl">scan 100 MiB</div></div>
         <div class="stat"><div class="val"><em>70</em> &micro;s</div><div class="lbl">render a frame</div></div>

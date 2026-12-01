@@ -17,7 +17,14 @@ runs=${1:-25}
 cd "$(dirname "$0")/.."
 
 cargo build --release --quiet
-bin=./target/release/vibe
+
+# Ask cargo where it put the binary instead of assuming `./target`: a
+# CARGO_TARGET_DIR in the environment is honoured by the build, and a script
+# that then times a different, older binary would publish a number for code
+# that is not in the tree.
+target_dir=$(cargo metadata --format-version 1 --no-deps \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+bin="$target_dir/release/vibe"
 
 if [ ! -x "$bin" ]; then
     echo "no release binary at $bin" >&2

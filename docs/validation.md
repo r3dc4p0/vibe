@@ -56,9 +56,9 @@ the focused tests below were run.
 | Phase 3 overall gate | `cargo test --all-features` **943 passed, 2 ignored, 0 failed**; `cargo fmt --all -- --check` exit 0; strict clippy `--all-targets --all-features -- -D warnings` clean. Review state: self-review plus targeted regressions; independent GLM review of Phase 3 is **outstanding** (provider usage limit) |
 | Phase 4 focused gate | `tests/phase4.rs` 18/18 (section-level config recovery, unknown section/key/field warnings, value warnings, undo cap honoured and default unchanged, error outlives the timeout while info does not, message centre list/clear, palette blocked row + refusal message, bookmark toggle from the palette, Super+C is not text, tab strip keeps the active tab with `…N`, cell-width truncation, startup cursor); `tests/cli.rs` 10/10 (`--`, `+LINE[:COL]`, `--line`/`--column` defaults, malformed jump refused, stdin refused, unknown option names the way out, style spellings); `theme::tests` 7/7 including measured WCAG ratios for the contrast theme |
 | Phase 4 overall gate | `cargo test --all-features` **973 passed, 2 ignored, 0 failed**; fmt clean; strict clippy clean. Not done in this phase and documented as limits: stdin input, read-only mode, `--diff`, automatic diff recomputation, `.gitignore` filtering |
-| Phase 5 domain audit | 19 domains read against the documented promise; `cargo test --all-features` **980 passed, 2 ignored, 0 failed**. Gaps named rather than papered over: the OS pasteboard is never exercised, UTF-16BE has no direct save test, and only `vibe-contrast` has asserted contrast ratios |
+| Phase 5 domain audit | 19 domains read against the documented promise; `cargo test --all-features` **981 passed, 2 ignored, 0 failed**. Gaps named rather than papered over: the OS pasteboard is never exercised, UTF-16BE has no direct save test, and only `vibe-contrast` has asserted contrast ratios |
 | Phase 6 documentation gate | `tests/docs.rs` 6/6: one version across README, `docs/index.html` and `Cargo.toml`; `docs/commands.md` agrees with the registry on count and ids; every internal anchor in both HTML pages resolves; every README link exists. Published site checked: returns 200 and shows 0.15.0, i.e. it lags `main` by design — nothing was deployed |
-| Phase 7 release readiness | MSRV checked in CI from `Cargo.toml` (1.91, verified locally with `cargo +1.91 check`); `cargo audit` on change and weekly; Windows build+test advisory; `scripts/measure.sh` reproducible startup (9.7 ms median, 15 runs); crate metadata complete; release checklist and changelog written. Nothing pushed, tagged or published |
+| Phase 7 release readiness | MSRV checked in CI from `Cargo.toml` (1.91, verified locally with `cargo +1.91 check`); `cargo audit` on change and weekly; Windows build+test advisory; `scripts/measure.sh` reproducible startup (32.5 ms median, 25 runs; the script now resolves the real target directory instead of assuming `./target`); crate metadata complete; release checklist and changelog written. Nothing pushed, tagged or published |
 | Phase 1 overall gate | **Passed GLM independent review**: no known silent overwrite, force-write conflict, partial replacement or failed-save corruption in reviewed paths. macOS runtime evidence; Windows/non-Unix identity and replacement limits remain explicitly unverified until Phase 7 |
 
 ## Phase checklist
@@ -416,7 +416,7 @@ exists and the behaviour is not claimed.
 
 1. **Intentionally red tests.** Phase 0 ended with seven failing tests; packets
    1.1, 1.2a, 1.3, 1.4a, 1.4b and 1.4c fixed all seven. `cargo test
-   --all-features` is now **980 passed, 2 ignored, 0 failed** (Phase 5).
+   --all-features` is now **981 passed, 2 ignored, 0 failed** (Phase 5).
 2. **Replace All seam.** `replace_all_with` uses a private
    `replace_all_with_full_limit` seam so tests can inject a small budget; the
    confirming scan probes `full_limit + 1`, so exactly-at-cap proceeds and

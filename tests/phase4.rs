@@ -425,3 +425,18 @@ fn a_startup_target_places_the_cursor() {
         "the jump is one-based on the way in"
     );
 }
+
+#[test]
+fn a_section_error_is_reported_as_one_line() {
+    // `toml`'s message carries a source snippet with newlines and a caret. On a
+    // terminal that turns one warning into four lines, which is how a warning
+    // stops being read.
+    let (_, warnings) = Config::from_toml("[editor]\ntab_width = \"four\"\n").expect("parses");
+    let warning = warnings
+        .iter()
+        .find(|w| w.contains("[editor]"))
+        .unwrap_or_else(|| panic!("no [editor] warning in {warnings:?}"));
+    assert!(!warning.contains('\n'), "one line: {warning:?}");
+    assert!(warning.contains("tab_width"), "names the field: {warning}");
+    assert!(warning.contains("using defaults"), "says what happened");
+}

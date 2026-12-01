@@ -289,6 +289,17 @@ pub struct LoadedConfig {
 /// is in effect.
 const KNOWN_SECTIONS: &[&str] = &["editor", "ui", "files", "terminal", "keys", "colors"];
 
+/// One line describing why a section was ignored.
+///
+/// `toml`'s error text carries a source snippet with newlines and a caret; on a
+/// terminal that turns one warning into four lines of noise, so it is flattened
+/// to the sentence that names the field.
+fn section_warning(section: &str, error: &toml::de::Error) -> String {
+    let detail = error.to_string();
+    let detail = detail.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("[{section}] ignored: {detail}; using defaults for that section")
+}
+
 /// Warn about keys that no field claims.
 ///
 /// The known names come from serializing the defaults, so this list cannot
@@ -403,25 +414,25 @@ impl Config {
         if let Some(section) = table.get("editor") {
             match section.clone().try_into::<EditorSettings>() {
                 Ok(v) => config.editor = v,
-                Err(e) => warnings.push(format!("[editor] ignored: {e}; using defaults")),
+                Err(e) => warnings.push(section_warning("editor", &e)),
             }
         }
         if let Some(section) = table.get("ui") {
             match section.clone().try_into::<UiSettings>() {
                 Ok(v) => config.ui = v,
-                Err(e) => warnings.push(format!("[ui] ignored: {e}; using defaults")),
+                Err(e) => warnings.push(section_warning("ui", &e)),
             }
         }
         if let Some(section) = table.get("files") {
             match section.clone().try_into::<FileSettings>() {
                 Ok(v) => config.files = v,
-                Err(e) => warnings.push(format!("[files] ignored: {e}; using defaults")),
+                Err(e) => warnings.push(section_warning("files", &e)),
             }
         }
         if let Some(section) = table.get("terminal") {
             match section.clone().try_into::<TerminalSettings>() {
                 Ok(v) => config.terminal = v,
-                Err(e) => warnings.push(format!("[terminal] ignored: {e}; using defaults")),
+                Err(e) => warnings.push(section_warning("terminal", &e)),
             }
         }
         if let Some(section) = table.get("keys") {
