@@ -62,6 +62,15 @@ runs, unchanged from the figure in the README.
 - Quick Open reports that it is indexing, honours `files.find_root` and
   `files.find_files`, and ranks without cloning and sorting the whole index.
 
+### Quick Open respects `.gitignore`
+
+- The file index now honours `.gitignore`, including nested files and negation
+  patterns, through the `ignore` crate — the same walker ripgrep uses. Only the
+  project's own rules are read; a global gitignore or `.git/info/exclude` does
+  not change what the finder shows.
+- `files.respect_gitignore = false` turns it off, leaving the built-in skip list
+  for build directories.
+
 ### Line commands work at every caret
 
 - Duplicate, delete, move, comment, indent and dedent now act on the line block

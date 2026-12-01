@@ -440,3 +440,62 @@ fn a_section_error_is_reported_as_one_line() {
     assert!(warning.contains("tab_width"), "names the field: {warning}");
     assert!(warning.contains("using defaults"), "says what happened");
 }
+
+// ---------------------------------------------------------------- gitignore
+
+/// A tree with a nested ignore file, an ignored directory and a negated file.
+fn ignored_tree(scratch: &Scratch) {
+    std::fs::create_dir_all(scratch.path().join("src")).expect("mkdir src");
+    std::fs::create_dir_all(scratch.path().join("generated")).expect("mkdir generated");
+    std::fs::create_dir_all(scratch.path().join("src/nested")).expect("mkdir nested");
+    scratch.file("README.md", "hi\n");
+    scratch.file("src/main.rs", "fn main() {}\n");
+    scratch.file("src/nested/deep.rs", "fn deep() {}\n");
+    scratch.file("generated/schema.rs", "// generated\n");
+    scratch.file("keep.log", "keep\n");
+    scratch.file("drop.log", "drop\n");
+    scratch.file(".gitignore", "generated/\n*.log\n!keep.log\n");
+    scratch.file("src/nested/.gitignore", "deep.rs\n");
+}
+
+#[test]
+fn quick_open_honours_nested_gitignore_files() {
+    let scratch = Scratch::new();
+    ignored_tree(&scratch);
+    let files = vibe::app::walk_files(scratch.path(), 10_000, true);
+
+    assert!(files.contains(&"README.md".to_string()), "{files:?}");
+    assert!(files.contains(&"src/main.rs".to_string()), "{files:?}");
+    assert!(
+        !files.contains(&"generated/schema.rs".to_string()),
+        "an ignored directory is skipped: {files:?}"
+    );
+    assert!(
+        !files.contains(&"drop.log".to_string()),
+        "an ignored pattern is skipped: {files:?}"
+    );
+    assert!(
+        files.contains(&"keep.log".to_string()),
+        "a negation re-includes the file: {files:?}"
+    );
+    assert!(
+        !files.contains(&"src/nested/deep.rs".to_string()),
+        "a nested .gitignore applies below its own directory: {files:?}"
+    );
+}
+
+#[test]
+fn the_ignore_engine_can_be_turned_off() {
+    let scratch = Scratch::new();
+    ignored_tree(&scratch);
+    let files = vibe::app::walk_files(scratch.path(), 10_000, false);
+
+    assert!(
+        files.contains(&"generated/schema.rs".to_string()),
+        "with the setting off, only the built-in skip list applies: {files:?}"
+    );
+    assert!(
+        !files.contains(&"node_modules/x.js".to_string()),
+        "the fixed list still skips build directories"
+    );
+}

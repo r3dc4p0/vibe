@@ -915,7 +915,13 @@ Recent files head the list while browsing and are removed from the index section
 below them, so a path cannot appear twice. Recents may live outside the indexed
 root, which is why they are stored as full paths.
 
-There is no `.gitignore` engine. The fallback is a fixed skip list for hidden
+Ignore files are handled by the `ignore` crate, the walker ripgrep uses: nested
+`.gitignore` files, negation patterns and directory rules all behave the way the
+project's own tooling says they should. Only the project's rules are read — the
+user's global gitignore and `.git/info/exclude` describe a machine or a scratch
+list, not this tree — and `require_git(false)` makes a `.gitignore` apply even
+when the directory is not a repository. `files.respect_gitignore = false` turns
+the engine off, which leaves the fixed skip list: a fallback for hidden
 VCS directories and common build/vendor trees (`node_modules`, `target`,
 `dist`, `.venv`, …), and the cap notice above: this keeps the walk predictable
 without pulling in a pattern-matching dependency, but a project that ignores

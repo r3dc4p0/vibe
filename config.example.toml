@@ -118,6 +118,10 @@ find_files = 50000
 # Unset means the working directory itself. Recent files are always offered,
 # even when they live outside this root.
 # find_root = "."
+# Honour .gitignore files (including nested ones) while indexing. On by default:
+# a project's own rules describe its source better than any built-in list. Off,
+# only the fixed list of VCS and build directories is skipped.
+respect_gitignore = true
 
 [terminal]
 # Kitty keyboard protocol: "auto" (enable when the terminal is known to support

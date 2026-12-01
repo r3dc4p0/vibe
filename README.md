@@ -141,8 +141,9 @@ Stated because you should not have to discover them:
 - Saves of buffers above 16 MiB run on a worker thread, including Save All and
   Quit All; Save As and the overwrite that follows a conflict prompt still write
   on the input thread, so those block until they finish.
-- Quick Open has no `.gitignore` engine: it skips a fixed list of VCS and build
-  directories and stops at `files.find_files`.
+- Quick Open stops at `files.find_files`, and honours `.gitignore` only when
+  `files.respect_gitignore` is on (the default); the fixed skip list still
+  applies either way.
 - No stdin input, no read-only mode, no `--diff` flag.
 - Windows is built and tested in CI but is not yet a supported platform.
 

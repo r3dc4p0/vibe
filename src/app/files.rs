@@ -1541,9 +1541,10 @@ impl App {
         let root = self.index_root();
         let cwd = self.cwd.clone();
         let limit = self.config.files.find_files;
+        let respect = self.config.files.respect_gitignore;
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let files = walk_files(&root, limit)
+            let files = walk_files(&root, limit, respect)
                 .into_iter()
                 .map(|rel| {
                     let full = root.join(&rel);
@@ -1739,35 +1740,60 @@ fn same_file_for_save(a: &Path, b: &Path) -> bool {
 }
 
 /// Recursively collect files under `root`, skipping noise directories.
-pub fn walk_files(root: &Path, limit: usize) -> Vec<String> {
+pub fn walk_files(root: &Path, limit: usize, respect_gitignore: bool) -> Vec<String> {
+    // A fixed list of directories is a guess about what is source; a project's
+    // `.gitignore` is a statement about it. Both are used: the list catches the
+    // build directories of projects that have no ignore file at all, and the
+    // ignore engine catches everything a project has already decided to exclude.
+    let mut builder = ignore::WalkBuilder::new(root);
+    builder
+        // Hidden entries: the walker below has always skipped dot *directories*
+        // and kept dot *files* (`.gitignore`, `.env`), which is what a finder
+        // should do — so the engine's own hidden filter is off and the skip list
+        // stays in charge of directories.
+        .hidden(false)
+        // Only the project's own rules. A user's global gitignore describes
+        // their machine, not this project, and `.git/info/exclude` is a local
+        // scratch list; neither should change what Quick Open shows.
+        .git_global(false)
+        .git_exclude(false)
+        .parents(false)
+        .ignore(false)
+        // Honour `.gitignore` even when the directory is not a repository: the
+        // file is a statement about the tree whether or not `.git` is present.
+        .require_git(false)
+        .git_ignore(respect_gitignore)
+        .filter_entry(|entry| {
+            entry
+                .file_type()
+                .is_some_and(|kind| !kind.is_dir() || !is_skipped_dir(entry.path()))
+        });
+
     let mut out = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+    for entry in builder.build().flatten() {
+        if out.len() >= limit {
+            break;
+        }
+        let Some(kind) = entry.file_type() else {
             continue;
         };
-        for entry in entries.flatten() {
-            if out.len() >= limit {
-                break;
-            }
-            let path = entry.path();
-            let name = entry.file_name().to_string_lossy().to_string();
-            let Ok(file_type) = entry.file_type() else {
-                continue;
-            };
-            if file_type.is_dir() {
-                if SKIP_DIRS.contains(&name.as_str()) || name.starts_with('.') {
-                    continue;
-                }
-                stack.push(path);
-            } else if file_type.is_file() {
-                let rel = path.strip_prefix(root).unwrap_or(&path);
-                out.push(rel.to_string_lossy().to_string());
-            }
+        if !kind.is_file() {
+            continue;
         }
+        let path = entry.path();
+        let rel = path.strip_prefix(root).unwrap_or(path);
+        out.push(rel.to_string_lossy().to_string());
     }
     out.sort();
     out
+}
+
+/// True for the directories the finder never descends into.
+fn is_skipped_dir(path: &Path) -> bool {
+    let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_string()) else {
+        return false;
+    };
+    SKIP_DIRS.contains(&name.as_str()) || name.starts_with('.')
 }
 
 /// Filesystem completion for the path prompts.

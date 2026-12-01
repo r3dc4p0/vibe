@@ -221,6 +221,12 @@ pub struct FileSettings {
     pub find_files: usize,
     /// Default directory for the file finder, relative to the file or cwd.
     pub find_root: Option<String>,
+    /// Honour `.gitignore` files while indexing for Quick Open.
+    ///
+    /// On by default: a project's own ignore rules are a better description of
+    /// what is source than any list of directory names this editor could ship.
+    /// Turn it off to see generated files that the repository ignores.
+    pub respect_gitignore: bool,
 }
 
 impl Default for FileSettings {
@@ -234,6 +240,7 @@ impl Default for FileSettings {
             recent_files: 20,
             find_files: 50_000,
             find_root: None,
+            respect_gitignore: true,
         }
     }
 }

@@ -44,7 +44,7 @@ use crate::theme::Theme;
 use crate::ui::{self, Confirm, ConfirmAction, Level, Message, Overlay, PathPrompt, UiState};
 
 pub use diff::DiffView;
-pub use files::{Loading, OpenedBuffer, SaveGate, LOADER_DELAY};
+pub use files::{walk_files, Loading, OpenedBuffer, SaveGate, LOADER_DELAY};
 pub use panes::{Pane, MIN_PANE_WIDTH};
 
 /// A file to open at startup, with the position the command line asked for.

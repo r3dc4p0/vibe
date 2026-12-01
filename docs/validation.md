@@ -56,7 +56,7 @@ the focused tests below were run.
 | Phase 3 overall gate | `cargo test --all-features` **943 passed, 2 ignored, 0 failed**; `cargo fmt --all -- --check` exit 0; strict clippy `--all-targets --all-features -- -D warnings` clean. Review state: self-review plus targeted regressions; independent GLM review of Phase 3 is **outstanding** (provider usage limit) |
 | Phase 4 focused gate | `tests/phase4.rs` 18/18 (section-level config recovery, unknown section/key/field warnings, value warnings, undo cap honoured and default unchanged, error outlives the timeout while info does not, message centre list/clear, palette blocked row + refusal message, bookmark toggle from the palette, Super+C is not text, tab strip keeps the active tab with `…N`, cell-width truncation, startup cursor); `tests/cli.rs` 10/10 (`--`, `+LINE[:COL]`, `--line`/`--column` defaults, malformed jump refused, stdin refused, unknown option names the way out, style spellings); `theme::tests` 7/7 including measured WCAG ratios for the contrast theme |
 | Phase 4 overall gate | `cargo test --all-features` **973 passed, 2 ignored, 0 failed**; fmt clean; strict clippy clean. Not done in this phase and documented as limits: stdin input, read-only mode, `--diff`, automatic diff recomputation, `.gitignore` filtering |
-| Phase 5 domain audit | 19 domains read against the documented promise; `cargo test --all-features` **1003 passed, 2 ignored, 0 failed**. Gaps named rather than papered over: the OS pasteboard is never exercised, UTF-16BE has no direct save test, and only `vibe-contrast` has asserted contrast ratios |
+| Phase 5 domain audit | 19 domains read against the documented promise; `cargo test --all-features` **1005 passed, 2 ignored, 0 failed**. Gaps named rather than papered over: the OS pasteboard is never exercised, UTF-16BE has no direct save test, and only `vibe-contrast` has asserted contrast ratios |
 | Phase 6 documentation gate | `tests/docs.rs` 6/6: one version across README, `docs/index.html` and `Cargo.toml`; `docs/commands.md` agrees with the registry on count and ids; every internal anchor in both HTML pages resolves; every README link exists. Published site checked: returns 200 and shows 0.15.0, i.e. it lags `main` by design — nothing was deployed |
 | Phase 7 release readiness | MSRV checked in CI from `Cargo.toml` (1.91, verified locally with `cargo +1.91 check`); `cargo audit` on change and weekly; Windows build+test advisory; `scripts/measure.sh` reproducible startup (32.5 ms median, 25 runs; the script now resolves the real target directory instead of assuming `./target`); crate metadata complete; release checklist and changelog written. Nothing pushed, tagged or published |
 | Phase 1 overall gate | **Passed GLM independent review**: no known silent overwrite, force-write conflict, partial replacement or failed-save corruption in reviewed paths. macOS runtime evidence; Windows/non-Unix identity and replacement limits remain explicitly unverified until Phase 7 |
@@ -81,7 +81,7 @@ the focused tests below were run.
 | 3.2 | Bounded loader pool (4 workers) for async opens; synchronous save documented as a measured limit | DeepSeek | Complete (loads bounded) | `src/app/files.rs::load_queue` — one process-wide pool, queue may be long but only 4 reads run at once; a failed thread spawn degrades to inline loads with a warning | Self-review; save/reload remain on the input thread and are documented in `docs/architecture.md` |
 | 3.3 | Syntax state cache correctness and bounded cold path | DeepSeek | Complete | `syntax::tests` 14/14; `MAX_COLD_CATCHUP` 2 048-line window instead of whole-file lexing on a cold jump | Self-review; approximate highlighting above a cold window is documented |
 | 3.4 | Read-only comparison: refuse mutating commands, flag external changes, no silent reload | DeepSeek | Complete | `Command::allowed_in_diff` allowlist, palette Open/Compare blocked, `watch.rs` flags instead of reloading; `tests/diff.rs` 24/24 | Self-review; automatic recomputation was chosen over blocking only, see architecture |
-| 3.5 | Bounded file finder, visible indexing/limit state, `files.find_root`, top-k ranking | DeepSeek | Complete | `tests/palette.rs` 18/18; `fuzzy::tests` 9/9; `FileSettings::find_files` (default 50 000, clamped 1..=1 000 000) replaces the hard-coded cap | Self-review; no `.gitignore` engine — fixed skip list documented as the fallback |
+| 3.5 | Bounded file finder, visible indexing/limit state, `files.find_root`, top-k ranking, `.gitignore` | DeepSeek | Complete | `tests/palette.rs` 18/18; `tests/phase4.rs` 21/21 including nested `.gitignore`, negation and the off switch; `fuzzy::tests` 9/9; `FileSettings::find_files` (default 50 000, clamped 1..=1 000 000) | Self-review; the `ignore` crate is a new dependency, recorded in architecture.md |
 | 4.1 | Persistent errors, message timeout, keyboard message centre, contextual palette rows | DeepSeek | Complete | `tests/phase4.rs`: error survives a zero timeout while info expires, history keeps old messages out of the toast stack, the centre lists level+age and clears with `c`, palette rows say "close the comparison first (Esc)" and selecting one refuses instead of editing | Self-review |
 | 4.2 | Config diagnostics, undo caps, ANSI colour names, contrast theme | DeepSeek | Complete | `Config::from_toml` recovers per section; unknown sections/keys/fields, bad theme/clipboard/chord/command/colour all warn; `--print-config`/`--list-keys` print warnings to stderr and exit 2; `max_undo_entries`/`max_undo_mb` applied through `App::adopt` and `blank_document`; 16 ANSI names parse; `vibe-contrast` passes measured WCAG ratios | Self-review |
 | 4.3 | CLI `--`, `+LINE[:COL]`, `--line`/`--column`, exit codes, warnings | DeepSeek | Complete for the implemented grammar | `src/cli.rs` (extracted from `main.rs` so it is testable); `tests/cli.rs` 10/10 | stdin, read-only and `--diff` deliberately not added — no complete workflow behind them, and `docs/manual.html` says so |
@@ -417,7 +417,7 @@ exists and the behaviour is not claimed.
 
 1. **Intentionally red tests.** Phase 0 ended with seven failing tests; packets
    1.1, 1.2a, 1.3, 1.4a, 1.4b and 1.4c fixed all seven. `cargo test
-   --all-features` is now **1003 passed, 2 ignored, 0 failed** (Phase 5).
+   --all-features` is now **1005 passed, 2 ignored, 0 failed** (Phase 5).
 2. **Replace All seam.** `replace_all_with` uses a private
    `replace_all_with_full_limit` seam so tests can inject a small budget; the
    confirming scan probes `full_limit + 1`, so exactly-at-cap proceeds and
@@ -514,9 +514,10 @@ exists and the behaviour is not claimed.
     independent, but saves, reloads and recovery serialisation still run on the
     input thread; a multi-second save on a very large buffer freezes input. This
     is measured in Phase 7 and documented in `docs/architecture.md`, not claimed
-    away. (b) The finder has no `.gitignore` engine: it skips a fixed list of VCS
-    and build directories and stops at `files.find_files`, and says so in the
-    palette. (c) A cold jump past `MAX_COLD_CATCHUP` highlights from a normal
+    away. (b) ~~The finder has no `.gitignore` engine~~ — resolved: the `ignore`
+    crate handles nested rules and negation, `files.respect_gitignore` turns it
+    off, and the fixed skip list remains as the fallback for trees with no
+    ignore file. (c) A cold jump past `MAX_COLD_CATCHUP` highlights from a normal
     state for the first lines of the new window; a multiline construct opened
     above the window is coloured approximately until it is scrolled through
     again. Correctness is eventually restored, not immediate. (d) The comparison
