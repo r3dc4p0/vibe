@@ -138,9 +138,9 @@ Stated because you should not have to discover them:
 - No language server, no git integration, no plugin API.
 - Highlighting is a line lexer, not a parser: unusual constructs can be coloured
   wrongly, and the text is never affected.
-- Saves of buffers above 16 MiB run on a worker thread; Save As, Save All and
-  the save that follows a conflict prompt still write on the input thread, so
-  those block until they finish.
+- Saves of buffers above 16 MiB run on a worker thread, including Save All and
+  Quit All; Save As and the overwrite that follows a conflict prompt still write
+  on the input thread, so those block until they finish.
 - Quick Open has no `.gitignore` engine: it skips a fixed list of VCS and build
   directories and stops at `files.find_files`.
 - No stdin input, no read-only mode, no `--diff` flag.

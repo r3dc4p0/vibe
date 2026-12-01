@@ -90,8 +90,11 @@ runs, unchanged from the figure in the README.
 - The recovery snapshot is kept when the buffer is still dirty after the save,
   rather than being discarded on the strength of a write that did not include the
   newer edits.
-- Save As, Save All and the overwrite after a conflict prompt remain synchronous
-  and are documented as such.
+- Save All and Quit All use the same worker, so a batch of large buffers no
+  longer freezes the editor once per file. A failed write stops the batch rather
+  than reporting the rest as saved.
+- Save As and the overwrite after a conflict prompt remain synchronous and are
+  documented as such.
 
 ### Failures stay visible
 

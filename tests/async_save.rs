@@ -280,3 +280,108 @@ fn the_status_bar_says_saving_while_the_write_runs() {
         "and stops saying so when it lands"
     );
 }
+
+/// Poll the job channel until `done` holds. A batch moves through several
+/// worker writes, so "not saving right now" is not the same as "finished".
+fn wait_until(app: &mut vibe::app::App, mut done: impl FnMut(&vibe::app::App) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !done(app) {
+        assert!(Instant::now() < deadline, "the batch never finished");
+        app.poll_jobs();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn save_all_continues_after_a_worker_save() {
+    let scratch = Scratch::new();
+    let first = scratch.file("one.txt", "one\n");
+    let second = scratch.file("two.txt", "two\n");
+    let mut app = async_editor(scratch.path());
+    // Both buffers have to be modified, so each gets its own edit.
+    open(&mut app, &first);
+    app.execute(vibe::commands::Command::GotoBufferEnd);
+    type_str(&mut app, "edited\n");
+    open(&mut app, &second);
+    app.execute(vibe::commands::Command::GotoBufferEnd);
+    type_str(&mut app, "edited\n");
+
+    app.save_all();
+    wait_until(&mut app, |app| {
+        !app.is_saving() && app.buffers.iter().all(|doc| !doc.is_modified())
+    });
+
+    assert_eq!(
+        std::fs::read_to_string(&first).expect("read"),
+        "one\nedited\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&second).expect("read"),
+        "two\nedited\n"
+    );
+    assert!(
+        app.ui
+            .messages
+            .iter()
+            .any(|m| m.text == "Saved 2 buffer(s)"),
+        "the batch reports the total once, not once per file: {:?}",
+        app.ui.messages
+    );
+}
+
+#[test]
+fn quit_all_finishes_after_a_worker_save() {
+    let scratch = Scratch::new();
+    let first = scratch.file("one.txt", "one\n");
+    let second = scratch.file("two.txt", "two\n");
+    let mut app = async_editor(scratch.path());
+    open(&mut app, &first);
+    app.execute(vibe::commands::Command::GotoBufferEnd);
+    type_str(&mut app, "edited\n");
+    open(&mut app, &second);
+    app.execute(vibe::commands::Command::GotoBufferEnd);
+    type_str(&mut app, "edited\n");
+
+    app.request_quit(true);
+    wait_until(&mut app, |app| !app.running);
+
+    assert_eq!(
+        std::fs::read_to_string(&first).expect("read"),
+        "one\nedited\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&second).expect("read"),
+        "two\nedited\n"
+    );
+}
+
+#[test]
+fn a_failed_worker_save_stops_the_batch() {
+    let scratch = Scratch::new();
+    let first = scratch.file("one.txt", "one\n");
+    let second = scratch.file("two.txt", "two\n");
+    let mut app = async_editor(scratch.path());
+    open(&mut app, &first);
+    app.execute(vibe::commands::Command::GotoBufferEnd);
+    type_str(&mut app, "edited\n");
+    open(&mut app, &second);
+    app.execute(vibe::commands::Command::GotoBufferEnd);
+    type_str(&mut app, "edited\n");
+
+    app.inject_save_failure(SaveFailureStage::Write);
+    app.save_all();
+    wait_until(&mut app, |app| !app.is_saving());
+
+    assert!(
+        app.buffers.iter().any(|doc| doc.is_modified()),
+        "the batch stopped rather than reporting everything saved"
+    );
+    assert!(
+        !app.ui
+            .messages
+            .iter()
+            .any(|m| m.text.starts_with("Saved 2 buffer(s)")),
+        "no summary may claim success: {:?}",
+        app.ui.messages
+    );
+}

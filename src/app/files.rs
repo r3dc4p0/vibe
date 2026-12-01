@@ -848,12 +848,29 @@ impl App {
                     ));
                 } else {
                     self.success(format!("Saved {} ({bytes} bytes)", pending.path.display()));
+                    // A batch that was waiting for this write continues. The
+                    // dirty case does not: the buffer still has unsaved text, so
+                    // counting it as saved would be a lie and re-saving it here
+                    // would loop.
+                    match self.pending_batch {
+                        Some(BatchKind::SaveAll) => {
+                            self.save_all_saved += 1;
+                            self.advance_save_all();
+                        }
+                        Some(BatchKind::QuitAll) => self.resume_quit_all(),
+                        None => {}
+                    }
                 }
                 info!("saved {bytes} bytes to {} (worker)", pending.path.display());
             }
             Err(e) => {
                 self.error(e.user_message());
                 warn!("save failed: {e}");
+                // A failed write ends the batch: continuing would report the
+                // remaining buffers as saved after a failure the user has to
+                // deal with first.
+                self.pending_batch = None;
+                self.save_all_saved = 0;
             }
         }
     }
@@ -862,6 +879,18 @@ impl App {
         if self.busy_saving() {
             return;
         }
+        self.pending_batch = Some(BatchKind::SaveAll);
+        self.save_all_saved = 0;
+        self.advance_save_all();
+    }
+
+    /// Save the next modified buffer, or report the total when there is none.
+    ///
+    /// Written as a resumable step rather than a loop because a large buffer is
+    /// written on the worker: the call returns with work in flight, and the
+    /// completion handler calls this again. Buffers already saved are no longer
+    /// modified, so re-scanning picks up exactly where the last write stopped.
+    fn advance_save_all(&mut self) {
         let ids: Vec<usize> = self
             .buffers
             .iter()
@@ -869,11 +898,16 @@ impl App {
             .map(|doc| doc.id())
             .collect();
         if ids.is_empty() {
-            self.info("Nothing to save");
+            let saved = std::mem::take(&mut self.save_all_saved);
+            self.pending_batch = None;
+            if saved > 0 {
+                self.success(format!("Saved {saved} buffer(s)"));
+            } else {
+                self.info("Nothing to save");
+            }
             return;
         }
 
-        let mut saved = 0usize;
         for id in ids {
             let Some(idx) = self.buffers.iter().position(|doc| doc.id() == id) else {
                 continue;
@@ -883,24 +917,34 @@ impl App {
             }
             let name = self.buffers[idx].display_name();
             if self.buffers[idx].path().is_none() {
-                if saved > 0 {
+                if self.save_all_saved > 0 {
+                    let saved = std::mem::take(&mut self.save_all_saved);
                     self.info(format!("Saved {saved} buffer(s); {name} has no file name"));
                 }
                 self.save_as_prompt_for_batch(id, BatchKind::SaveAll);
                 return;
             }
+            if self.queue_large_save(idx) {
+                // The worker will call back here when the bytes are on disk.
+                return;
+            }
             if self.write_buffer(idx) {
-                saved += 1;
+                self.save_all_saved += 1;
                 continue;
             }
             self.pending_batch = None;
             if matches!(self.ui.overlay, Overlay::Confirm(_)) {
+                let saved = std::mem::take(&mut self.save_all_saved);
                 self.stop_save_all(saved, &name, "changed on disk");
+            } else {
+                self.save_all_saved = 0;
             }
             // An I/O error already names the file and sets the error level.
             return;
         }
 
+        let saved = std::mem::take(&mut self.save_all_saved);
+        self.pending_batch = None;
         if saved > 0 {
             self.success(format!("Saved {saved} buffer(s)"));
         } else {
@@ -1340,6 +1384,10 @@ impl App {
             }
             if self.buffers[idx].path().is_none() {
                 self.save_as_prompt_for_batch(id, BatchKind::QuitAll);
+                return;
+            }
+            if self.queue_large_save(idx) {
+                // The completion handler resumes this batch.
                 return;
             }
             if !self.write_buffer(idx) {

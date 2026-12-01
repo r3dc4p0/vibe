@@ -217,11 +217,18 @@ the epoch is applied: text typed during the write is not on disk, and removing
 its only other copy would turn a successful save into a new window in which a
 crash loses the newer edits.
 
-Save As, Save All and the overwrite after a conflict prompt stay synchronous.
-Each is followed immediately by state that depends on the result — a path
-adoption, a batch continuation — and threading that through the completion
-handler would mean moving the batch machinery off the call stack for no
-responsiveness the user asked for.
+Save All and Quit All use the same worker. Both were already written as
+re-scannable steps — `resume_quit_all` re-reads the modified set on every call —
+so a batch that spans several worker writes needs a counter for the summary and
+one line in the completion handler, not a new state machine. A failed write ends
+the batch: continuing would report the rest as saved after a failure the user has
+to deal with first.
+
+Save As and the overwrite after a conflict prompt stay synchronous. Each is
+followed immediately by state that depends on the result — a path adoption, a
+watcher rebinding — and threading that through the completion handler would mean
+moving the batch machinery off the call stack for no responsiveness the user
+asked for.
 
 Memory is unchanged by any of this, and that is worth stating plainly: the write
 already materialises the whole text as a `String` and then as encoded bytes, so

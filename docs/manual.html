@@ -250,9 +250,13 @@ vibe -- -weird-name.txt   # `--` ends the options</code></pre>
       <em>saving…</em>.
     </p>
     <p>
-      Save As, Save All and the overwrite that follows a conflict prompt still
-      write on the input thread, because each is followed immediately by state
-      that depends on the result. They block for as long as the write takes.
+      Save All and Quit All use the same worker: the batch pauses while a large
+      buffer is written and continues when the bytes are on disk, so a hundred
+      modified buffers no longer freeze the editor one after another. Save As and
+      the overwrite that follows a conflict prompt still write on the input
+      thread, because each is followed immediately by state that depends on the
+      result — a path adoption, a batch decision — and they block for as long as
+      the write takes.
     </p>
 
     <h3>Save As</h3>
@@ -606,7 +610,7 @@ cargo bench</code></pre>
 
       <li><strong>Highlighting is a line lexer, not a parser.</strong> Unusual constructs (raw strings, nested comments) can be coloured wrongly; the text is never affected.</li>
       <li><strong>Regex search is not incremental</strong> on very large files.</li>
-      <li><strong>Only an ordinary save is asynchronous.</strong> <kbd>Ctrl+S</kbd> on a buffer above 16&nbsp;MiB writes on a worker thread and the status bar says <em>saving…</em> until it lands; Save As, Save All and the overwrite after a conflict prompt still write on the input thread and block until they finish.</li>
+      <li><strong>Save As is synchronous.</strong> <kbd>Ctrl+S</kbd>, Save All and Quit All write buffers above 16&nbsp;MiB on a worker thread and the status bar says <em>saving…</em> until it lands; Save As and the overwrite after a conflict prompt still block until they finish.</li>
       <li><strong>Quick Open has no <code>.gitignore</code> engine.</strong> It skips a fixed list of VCS and build directories and stops at <code>files.find_files</code>; generated files outside those names will appear.</li>
       <li><strong>No stdin input, no read-only mode, no <code>--diff</code> flag.</strong> Comparison is started from inside the editor, where it can be closed again.</li>
       <li><strong>Windows is built and tested in CI but is not a supported platform yet.</strong> File replacement and recovery use platform-specific paths that have not seen real use.</li>

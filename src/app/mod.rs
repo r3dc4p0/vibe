@@ -167,6 +167,11 @@ pub struct App {
     save_request: u64,
     /// Test-only gate for the next large save.
     pub(crate) save_gate: Option<Arc<files::SaveGate>>,
+    /// Buffers saved so far by a Save All that is still running.
+    ///
+    /// A Save All can now span several worker writes, so its progress cannot
+    /// live in a local variable on one call stack.
+    pub(crate) save_all_saved: usize,
     /// Buffer size above which Ctrl+S runs on a worker thread.
     ///
     /// Below this the coordination costs more than the write: a few megabytes
@@ -388,6 +393,7 @@ impl App {
             pending_save: None,
             save_request: 0,
             save_gate: None,
+            save_all_saved: 0,
             async_save_threshold: files::ASYNC_SAVE_THRESHOLD,
             loading: None,
             file_index: None,
