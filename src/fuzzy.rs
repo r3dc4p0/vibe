@@ -122,19 +122,30 @@ fn is_boundary(c: char) -> bool {
 
 /// Rank and truncate candidates.
 ///
-/// `key` extracts the display string from an item. Results are sorted by
-/// descending score with the original order as a stable tie breaker.
+/// `key` extracts the display string from an item by reference, so ranking a
+/// large candidate list does not clone every path per keystroke. Only the top
+/// `limit` entries are sorted: selection is linear, and the sort runs over the
+/// bounded result rather than the whole list.
 pub fn filter<T, F>(items: &[T], query: &str, key: F, limit: usize) -> Vec<(usize, Match)>
 where
-    F: Fn(&T) -> String,
+    F: Fn(&T) -> &str,
 {
     let mut scored: Vec<(usize, Match)> = items
         .iter()
         .enumerate()
-        .filter_map(|(i, item)| score(query, &key(item)).map(|m| (i, m)))
+        .filter_map(|(i, item)| score(query, key(item)).map(|m| (i, m)))
         .collect();
-    scored.sort_by(|a, b| b.1.score.cmp(&a.1.score).then_with(|| a.0.cmp(&b.0)));
-    scored.truncate(limit);
+    let order = |a: &(usize, Match), b: &(usize, Match)| {
+        b.1.score.cmp(&a.1.score).then_with(|| a.0.cmp(&b.0))
+    };
+    if limit == 0 {
+        return Vec::new();
+    }
+    if scored.len() > limit {
+        scored.select_nth_unstable_by(limit, order);
+        scored.truncate(limit);
+    }
+    scored.sort_by(order);
     scored
 }
 
@@ -197,8 +208,15 @@ mod tests {
     #[test]
     fn filter_ranks_and_limits() {
         let items = vec!["alpha.rs", "beta.rs", "gamma.rs"];
-        let out = filter(&items, "ar", |s| s.to_string(), 2);
+        let out = filter(&items, "ar", |s| s, 2);
         assert_eq!(out.len(), 2);
         assert!(out[0].1.score >= out[1].1.score);
+    }
+
+    #[test]
+    fn filter_handles_zero_and_oversized_limits() {
+        let items = vec!["a.rs", "b.rs"];
+        assert!(filter(&items, "", |s| s, 0).is_empty());
+        assert_eq!(filter(&items, "", |s| s, 99).len(), 2);
     }
 }

@@ -129,6 +129,30 @@ pub enum Command {
 }
 
 impl Command {
+    /// Whether this command may run while a read-only comparison is open.
+    ///
+    /// The diff view borrows two live documents. A command that changes text,
+    /// the buffer set or the focused buffer would either edit what the reader
+    /// cannot see or leave the row list describing an older revision, so those
+    /// commands are refused until the comparison is closed. View toggles and
+    /// the diff's own navigation are safe.
+    pub fn allowed_in_diff(self) -> bool {
+        matches!(
+            self,
+            Command::CloseDiff
+                | Command::DiffNextChange
+                | Command::DiffPrevChange
+                | Command::Quit
+                | Command::QuitAll
+                | Command::Copy
+                | Command::ToggleTheme
+                | Command::ToggleUiStyle
+                | Command::Help
+                | Command::KeyReport
+                | Command::CommandPalette
+        )
+    }
+
     /// Every command, in palette order.
     pub const ALL: &'static [Command] = &[
         Command::NewBuffer,

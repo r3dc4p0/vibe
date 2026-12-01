@@ -5,7 +5,7 @@ task ID below; a task either has a regression test, a passing lock test, or an
 explicit future verification method. Statuses describe **current evidence**, not
 intent.
 
-Last updated: 2026-12-01 (Phase 2 packets 2.1b/2.2/2.3/2.4).
+Last updated: 2026-12-01 (Phase 3 packets 3.1/3.2/3.3/3.4/3.5).
 
 ## Baseline (recorded before any test was added)
 
@@ -49,6 +49,11 @@ the focused tests below were run.
 | Phase 2 packet 2.1a focused gates | `recovery_isolation` 28/28, legacy `recovery` 10/10, `recovery::*` unit tests 27/27 (v2 codecs/fs 17, legacy v1 7, App policy 3); packet-file rustfmt check clean; strict clippy `--all-targets --all-features -- -D warnings` clean |
 | Phase 2 packets 2.1b/2.2/2.3 focused gates | `recovery` 25/25, `recovery_isolation` 28/28, `app::recovery` unit tests 7/7, `recovery::*` library tests 31/31, `p0_save_flows` 25/25, `p0_save_as` 20/20, `p0_atomic_save` 13/13, `external_conflict` 15/15, `workflow` 25/25, `features` 24/24; full `cargo test --all-features` **929 passed, 3 ignored, 0 failed**; `cargo fmt --all -- --check` exit 0; strict clippy `--all-targets --all-features -- -D warnings` clean |
 | Phase 2.4 terminal gate | `terminal::tests` 10/10; `tests/terminal_lifecycle.rs` 4/4 (1 ignored child case); PTY cases cover watcher exit and event-loop bridge consumption | `cargo test --test terminal_lifecycle` |
+| Phase 3.1 focused gate | `tests/loading.rs` 8/8 (independent opens all land once, duplicate joins the in-flight load, one failure does not abort a valid open, session cursor restored on arrival) |
+| Phase 3.3 focused gate | `syntax::tests` 14/14 (deletion re-lexes later multiline state, truncation drops later states, extending a construct invalidates later lines, cold jump lexes ≤2049 lines, invalidation before the window reanchors) |
+| Phase 3.4 focused gate | `tests/diff.rs` 24/24 (mutating command refused with a visible message, external change flagged instead of reloaded, row list and text stay in step) |
+| Phase 3.5 focused gate | `tests/palette.rs` 18/18 (indexing placeholder, recents first and deduplicated, `files.find_root` honoured, cap reported); `fuzzy::tests` 9/9 (top-k selection, zero and oversized limits) |
+| Phase 3 overall gate | `cargo test --all-features` **943 passed, 2 ignored, 0 failed**; `cargo fmt --all -- --check` exit 0; strict clippy `--all-targets --all-features -- -D warnings` clean. Review state: self-review plus targeted regressions; independent GLM review of Phase 3 is **outstanding** (provider usage limit) |
 | Phase 1 overall gate | **Passed GLM independent review**: no known silent overwrite, force-write conflict, partial replacement or failed-save corruption in reviewed paths. macOS runtime evidence; Windows/non-Unix identity and replacement limits remain explicitly unverified until Phase 7 |
 
 ## Phase checklist
@@ -67,7 +72,12 @@ the focused tests below were run.
 | 2.1a | Versioned per-process recovery storage, App policy unchanged | DeepSeek | Complete on macOS (storage only) | `tests/recovery_isolation.rs` 28/28; legacy `tests/recovery.rs` 10/10; format/fs unit tests 27/27; consume identity/refusal tests; isolated child-process orphan test; fmt and strict clippy clean | **GLM passed storage gate** |
 | 2.1b/2.2/2.3 | App v2 recovery integration, bounded latest-wins worker, orphan adoption, format-preserving restore, safe shutdown | DeepSeek | Complete on macOS | `tests/recovery.rs` 25/25 (crash/clean, external/missing conflict, UTF-16LE/BE+BOM+CRLF, >8 MiB, two Apps, newest-first orphan conflicts with older retained, identical duplicate dedupe, forced shutdown inside debounce, orphan publish-before-consume, repeated adoption, closed/saved removal, dirty shutdown, real child crash); `app::recovery` 7/7 (aborted shutdown queues latest text, disconnected worker visible, retry/fingerprint/latest-wins); isolation 28/28; save/conflict/workflow/features focused suites green; full suite 928 passed/0 failed; fmt and strict clippy clean | **GLM passed core integration gate** after final-state queueing, newest-first adoption and worker-error fixes |
 | 2.4 | Staged transactional terminal setup, exactly-once restoration, signal watcher, event-loop signal bridge | DeepSeek | Complete on macOS (Unix) | `src/terminal.rs` unit tests 10/10 (per-stage rollback, rejected enhancement is degradation, pop-once, panic-claim/guard-once, first-signal-wins); `tests/terminal_lifecycle.rs` 4/4 PTY child tests (SIGINT/TERM/HUP/QUIT each restore once with `128+signal`; watcher and event-loop bridge paths; explicit/Drop restore once; panic hook once); full suite 929 passed/3 ignored/0 failed; fmt and strict clippy clean | Self-review only: independent GLM review unavailable (provider usage limit); bridge and watcher have dedicated PTY regressions |
-| 2+ | Domain audits | TBD | Not started | matrix rows marked Pending audit | pending |
+| 3.1 | Per-request identity for independent async opens, dedupe, session cursor on arrival | DeepSeek | Complete | `tests/loading.rs` 8/8; `App::open_path` returns the request id, `pending_opens`/`pending_open_cursor` keyed by it | Self-review; GLM Phase 3 gate outstanding |
+| 3.2 | Bounded loader pool (4 workers) for async opens; synchronous save documented as a measured limit | DeepSeek | Complete (loads bounded) | `src/app/files.rs::load_queue` — one process-wide pool, queue may be long but only 4 reads run at once; a failed thread spawn degrades to inline loads with a warning | Self-review; save/reload remain on the input thread and are documented in `docs/architecture.md` |
+| 3.3 | Syntax state cache correctness and bounded cold path | DeepSeek | Complete | `syntax::tests` 14/14; `MAX_COLD_CATCHUP` 2 048-line window instead of whole-file lexing on a cold jump | Self-review; approximate highlighting above a cold window is documented |
+| 3.4 | Read-only comparison: refuse mutating commands, flag external changes, no silent reload | DeepSeek | Complete | `Command::allowed_in_diff` allowlist, palette Open/Compare blocked, `watch.rs` flags instead of reloading; `tests/diff.rs` 24/24 | Self-review; automatic recomputation was chosen over blocking only, see architecture |
+| 3.5 | Bounded file finder, visible indexing/limit state, `files.find_root`, top-k ranking | DeepSeek | Complete | `tests/palette.rs` 18/18; `fuzzy::tests` 9/9; `FileSettings::find_files` (default 50 000, clamped 1..=1 000 000) replaces the hard-coded cap | Self-review; no `.gitignore` engine — fixed skip list documented as the fallback |
+| 4+ | Domain audits | TBD | Not started | matrix rows marked Pending audit | pending |
 
 ## P0 findings
 
@@ -376,21 +386,21 @@ their guarantees. Each row names the intended first verification method.
 | Encodings / EOL | `P0-ATOMIC-05/06/07` | UTF-16 LE BOM + CRLF, mixed CR+LF, permission preservation lock tests; existing unit tests | P0 populated |
 | Recovery | — | `tests/recovery.rs` not audited | Pending audit |
 | Splits / panes | — | `tests/split.rs` not audited | Pending audit |
-| Diff | — | `tests/diff.rs` not audited | Pending audit |
+| Diff | `P1-DIFF-01..04` | `tests/diff.rs` 24/24; read-only comparison, refusal message, external-change flagging | 3.4 complete |
 | Bookmarks | — | `tests/bookmarks.rs` not audited | Pending audit |
 | Folds | — | `tests/folding.rs` not audited | Pending audit |
-| Navigation | — | `tests/scrolling.rs`, `tests/repeat.rs` not audited | Pending audit |
+| Navigation | — | `tests/scrolling.rs`, `tests/repeat.rs` not audited; finder/palette evidence under 3.5 | Partially populated; audit pending |
 | UI / rendering | — | `tests/ui_render.rs`, `tests/ui_style.rs` not audited | Pending audit |
 | Terminal lifecycle | `P1-TERM-01..04` | `src/terminal.rs`; `tests/terminal_lifecycle.rs` 4/4 PTY tests | 2.4 complete |
-| Configuration | — | `src/config.rs`; no focused regression in this phase | Pending audit |
-| Performance | — | `benches/core_bench.rs`, `tests/search_large.rs` not audited | Pending audit |
-| Documentation | — | `docs/architecture.md` claims reviewed only where P0 contradicted them | Pending audit |
+| Configuration | — | `src/config.rs`; `files.find_files` wired in 3.5, no broader focused regression yet | Partially populated; audit pending |
+| Performance | `P1-PERF-01..03` | Bounded 4-worker loader pool, bounded finder walk and top-k ranking, `MAX_COLD_CATCHUP` window; `benches/core_bench.rs` not audited | 3.2/3.3/3.5 bounded work complete; measurements pending Phase 7 |
+| Documentation | — | `docs/architecture.md` updated for the loader pool, read-only comparison, finder bounds and syntax window | In sync with Phase 3 |
 
 ## Unresolved issues and decisions needed
 
 1. **Intentionally red tests.** Phase 0 ended with seven failing tests; packets
    1.1, 1.2a, 1.3, 1.4a, 1.4b and 1.4c fixed all seven. `cargo test
-   --all-features` is now **837 passed, 1 ignored, 0 failed**.
+   --all-features` is now **943 passed, 2 ignored, 0 failed** (Phase 3).
 2. **Replace All seam.** `replace_all_with` uses a private
    `replace_all_with_full_limit` seam so tests can inject a small budget; the
    confirming scan probes `full_limit + 1`, so exactly-at-cap proceeds and
@@ -483,6 +493,24 @@ their guarantees. Each row names the intended first verification method.
     the real profile. If `warn_external_change` is disabled, the save-conflict
     prompt remains subject to that user setting even though the recovered baseline
     itself is correct.
+16. **Phase 3 limits, stated precisely.** (a) Async *opens* are bounded and
+    independent, but saves, reloads and recovery serialisation still run on the
+    input thread; a multi-second save on a very large buffer freezes input. This
+    is measured in Phase 7 and documented in `docs/architecture.md`, not claimed
+    away. (b) The finder has no `.gitignore` engine: it skips a fixed list of VCS
+    and build directories and stops at `files.find_files`, and says so in the
+    palette. (c) A cold jump past `MAX_COLD_CATCHUP` highlights from a normal
+    state for the first lines of the new window; a multiline construct opened
+    above the window is coloured approximately until it is scrolled through
+    again. Correctness is eventually restored, not immediate. (d) The comparison
+    refuses mutating commands rather than recomputing the row list after each
+    edit; closing it is the documented way out. (e) Phase 3 has no independent
+    GLM review yet — provider usage limit — so its evidence is self-review plus
+    the focused regressions listed above.
+17. **Phase 3.2 outstanding.** `3.2` asks for progress/cancellation on long
+    operations and for moving large saves off the input thread. The loader pool
+    and the bounded finder are done; the save path is not, and it is the largest
+    remaining item in that packet.
 
 16. **Phase 2.4 terminal lifecycle.** Setup is staged and rolls back only the
     stages that succeeded; restoration is single-owner through an atomic claim,

@@ -5,6 +5,7 @@
 //! editor.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use std::path::PathBuf;
 
 use super::App;
 use crate::buffer::Edit;
@@ -132,25 +133,93 @@ impl App {
 
     fn file_items(&self, query: &str, compare: bool) -> Vec<PaletteItem> {
         let Some(index) = &self.file_index else {
-            return Vec::new();
+            // The walk runs in the background; an empty list would look like
+            // "this project has no files", so say what is happening instead.
+            return vec![PaletteItem::Group(if self.index_loading {
+                "Indexing files…".to_string()
+            } else {
+                "File index unavailable".to_string()
+            })];
         };
-        let hits = fuzzy::filter(index, query, |s| s.clone(), PALETTE_LIMIT);
-        hits.into_iter()
-            .map(|(idx, m)| {
-                let rel = index[idx].clone();
-                let full = self.cwd.join(&rel);
-                PaletteItem::entry(
-                    rel,
-                    String::new(),
-                    m.positions,
-                    if compare {
-                        PaletteAction::CompareFile(full)
-                    } else {
-                        PaletteAction::OpenFile(full)
-                    },
-                )
-            })
-            .collect()
+        let hits = fuzzy::filter(index, query, |s| s.as_str(), PALETTE_LIMIT);
+        let search = !query.trim().is_empty();
+
+        let mut out: Vec<PaletteItem> = Vec::new();
+        if !search {
+            // Recent files are the ones the user is most likely to want, and
+            // they may live outside the indexed root. Show them first.
+            let recents: Vec<&PathBuf> = self.recent.iter().filter(|p| p.exists()).collect();
+            if !recents.is_empty() {
+                out.push(PaletteItem::Group("Recent".to_string()));
+                for path in &recents {
+                    let label = path
+                        .strip_prefix(&self.cwd)
+                        .unwrap_or(path)
+                        .to_string_lossy()
+                        .to_string();
+                    out.push(PaletteItem::entry(
+                        label,
+                        path.to_string_lossy().to_string(),
+                        Vec::new(),
+                        if compare {
+                            PaletteAction::CompareFile((*path).clone())
+                        } else {
+                            PaletteAction::OpenFile((*path).clone())
+                        },
+                    ));
+                }
+                out.push(PaletteItem::Group("Files".to_string()));
+            }
+        }
+
+        if hits.is_empty() {
+            if search {
+                out.push(PaletteItem::Group("No files match".to_string()));
+            }
+            return out;
+        }
+
+        let recent_set: std::collections::HashSet<PathBuf> = self.recent.iter().cloned().collect();
+        for (idx, m) in hits {
+            let rel = &index[idx];
+            let full = self.cwd.join(rel);
+            if !search && recent_set.contains(&full) {
+                continue;
+            }
+            out.push(PaletteItem::entry(
+                rel.clone(),
+                String::new(),
+                m.positions,
+                if compare {
+                    PaletteAction::CompareFile(full)
+                } else {
+                    PaletteAction::OpenFile(full)
+                },
+            ));
+        }
+
+        // Make the bounded strategy visible rather than letting a truncated
+        // walk look like a complete project.
+        if index.len() >= self.config.files.find_files {
+            out.push(PaletteItem::Group(format!(
+                "Showing the first {} files (files.find_files)",
+                self.config.files.find_files
+            )));
+        }
+        out
+    }
+
+    /// Directory the file finder walks, honouring `files.find_root`.
+    pub(crate) fn index_root(&self) -> PathBuf {
+        let Some(root) = self.config.files.find_root.as_deref() else {
+            return self.cwd.clone();
+        };
+        let path = PathBuf::from(root);
+        if path.is_absolute() {
+            path
+        } else {
+            self.cwd.join(path)
+        }
     }
 
     pub fn open_find(&mut self, with_replace: bool) {
@@ -766,8 +835,20 @@ impl App {
     fn run_palette_action(&mut self, action: PaletteAction) {
         match action {
             PaletteAction::Run(cmd) => self.execute(cmd),
-            PaletteAction::OpenFile(path) => self.open_path(path),
-            PaletteAction::CompareFile(path) => self.compare_with_path(path),
+            PaletteAction::OpenFile(path) => {
+                if self.diff.is_some() {
+                    self.warn("Close the comparison before opening another buffer (Esc)");
+                } else {
+                    self.open_path(path);
+                }
+            }
+            PaletteAction::CompareFile(path) => {
+                if self.diff.is_some() {
+                    self.warn("Close the comparison before starting another (Esc)");
+                } else {
+                    self.compare_with_path(path);
+                }
+            }
         }
     }
 

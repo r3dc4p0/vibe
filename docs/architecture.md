@@ -274,6 +274,16 @@ builds the rope, then sends a finished `Document` through the job channel;
 which is what used to happen — cost 0.7 s of frozen window on a 2 GB file, in
 the very frame the loader was meant to be covering.
 
+Loads share one process-wide pool of four workers rather than one thread per
+path, so a session that opens many files at once queues them instead of starting
+a reader per file. Requests are independent: each carries its own id, a failure
+is reported against that id and does not abort the others, and opening the same
+path while it is in flight joins the existing load instead of reading it twice.
+The panel tracks the newest request; older loads still install when they land.
+Cursor positions from a restored session are attached to the specific request,
+so a slow file gets its cursor when it arrives rather than accidentally
+receiving another file's.
+
 **The percentage is measured, not modelled.** `filesystem::load_with` reports
 bytes as the read loop runs, and the count is published through an
 `Arc<AtomicU64>` shared with the renderer, so painting costs one relaxed load
@@ -750,6 +760,15 @@ caret goes on `Ctrl+End`. Comparing that line would make `abc` and `abc\n`
 different and would draw a phantom last row on every file in the world, so
 `diff::content_lines` is what both the engine and the gutters count.
 
+**The comparison is read-only.** Changing one side would make the two panes
+describe different points in time, and a save or reload would silently replace
+the text the user is comparing against. So the view owns the keys it needs
+(next/previous change, close) plus the ordinary non-mutating commands, and every
+command that could edit, save, close a compared buffer or open another file in
+its place is refused with a message naming the way out. External changes are
+flagged on the buffer rather than reloaded while the view is open; closing it
+lets the normal reconciliation run.
+
 ### Word wrap is one function, and everyone calls it
 
 Wrapping looks like a rendering detail and is not: the renderer decides where a
@@ -819,6 +838,50 @@ The heading itself is a rule with the name painted over it, in the panel's own
 `border` colour rather than the `line` shade: a separator the colour of its
 background is not a separator, which is the same lesson the indent guides
 taught. `tests/palette.rs` asserts the distance rather than trusting the eye.
+
+### The file finder is bounded and says so
+
+The index is built on a worker thread, so the palette opens before it is ready.
+An empty list would be indistinguishable from an empty project, so the list says
+"Indexing files…" until the result lands; it also does not rebuild the index on
+every open.
+
+The walk starts at `files.find_root` when set (relative to the file or cwd) and
+stops at `files.find_files`, default 50 000. The cap is a latency budget for
+typing, not a claim about the project: when the index reaches it the last row
+says so, and `tests/palette.rs` checks the text. Ranking asks the scorer for a
+borrowed key instead of cloning every path, selects the top `PALETTE_LIMIT` in
+linear time, and sorts only those rows — the cost per keystroke is bounded by
+the candidate count, not by sorting the whole index.
+
+Recent files head the list while browsing and are removed from the index section
+below them, so a path cannot appear twice. Recents may live outside the indexed
+root, which is why they are stored as full paths.
+
+There is no `.gitignore` engine. The fallback is a fixed skip list for hidden
+VCS directories and common build/vendor trees (`node_modules`, `target`,
+`dist`, `.venv`, …), and the cap notice above: this keeps the walk predictable
+without pulling in a pattern-matching dependency, but a project that ignores
+generated files outside those names sees them in the finder.
+
+### Syntax state is cached per line, with a bounded cold path
+
+The lexer is line-oriented but a few constructs carry state across lines —
+block comments, Python triple-quoted strings, Markdown fences. `StateCache`
+stores the state at the end of each line, so rendering line *n* normally costs
+one line's lex.
+
+An edit invalidates from the first changed line onwards, not just that line: a
+deleted terminator can move a multiline construct's end upwards, so later cached
+states describe text that no longer exists. Truncating forces the next access to
+lex the new text instead of returning the old state.
+
+A jump to a line far beyond the cache (for example `Ctrl+End` on a huge file)
+could otherwise lex every preceding line on the render thread. Past
+`MAX_COLD_CATCHUP` (2 048 lines) the cache starts a new window there and highlights
+from a normal state; scrolling back through the construct re-lexes it with the
+real state. The approximate window is bounded and cheap, where whole-file lexing
+on the frame is neither.
 
 ### Overlays and the borrow checker
 

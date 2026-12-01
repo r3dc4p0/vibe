@@ -302,14 +302,16 @@ fn comparison_snapshot_has_its_loaded_disk_baseline() {
     app.focus_buffer(right);
 
     // Saving the unchanged point-in-time copy is not a phantom "appeared file"
-    // conflict: its baseline is the load that populated the comparison.
-    ctrl(&mut app, 's');
+    // conflict: its baseline is the load that populated the comparison. The
+    // command layer refuses Save while the view is open, so this exercises the
+    // save path itself rather than the key route.
+    app.save_active(false);
     assert!(matches!(app.ui.overlay, Overlay::None));
     assert_eq!(fs::read_to_string(&path).unwrap(), "disk changed\n");
 
     // A later external write is still a real conflict and Cancel preserves it.
     fs::write(&path, "newer external write\n").expect("newer external write");
-    ctrl(&mut app, 's');
+    app.save_active(false);
     let _ = confirm(&mut app);
     plain(&mut app, KeyCode::Enter);
     assert_eq!(fs::read_to_string(&path).unwrap(), "newer external write\n");
@@ -441,7 +443,9 @@ fn comparison_snapshot_uses_loaded_baseline_and_cannot_overwrite_a_newer_disk_wr
 
     app.focus_buffer(right);
     fs::write(&path, "newer disk write\n").expect("newer external write");
-    ctrl(&mut app, 's');
+    // Save is refused through the command layer while the diff is open; the
+    // baseline check lives below that guard.
+    app.save_active(false);
 
     let c = confirm(&mut app);
     assert!(c.prompt.contains("changed on disk"), "{}", c.prompt);

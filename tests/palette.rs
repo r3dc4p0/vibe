@@ -401,6 +401,106 @@ fn rgb(colour: ratatui::style::Color) -> (u8, u8, u8) {
 }
 
 #[test]
+fn the_file_picker_says_when_the_index_is_still_running() {
+    let scratch = Scratch::new();
+    scratch.file("one.txt", "a");
+    let mut app = editor(scratch.path());
+    app.open_palette(PaletteMode::Files);
+    let rows = screen(&mut app, 100, 24);
+    assert!(
+        rows.iter().any(|r| r.contains("Indexing files")),
+        "an empty list would look like an empty project:\n{}",
+        rows.join("\n")
+    );
+}
+
+#[test]
+fn recent_files_head_the_file_picker_and_do_not_repeat() {
+    let scratch = Scratch::new();
+    let recent = scratch.file("recent.txt", "r");
+    scratch.file("other.txt", "o");
+    let mut app = editor(scratch.path());
+    open(&mut app, &recent);
+    app.open_palette(PaletteMode::Files);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while app.file_index.is_none() {
+        assert!(std::time::Instant::now() < deadline, "index never arrived");
+        app.poll_jobs();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    app.refresh_palette();
+    let Overlay::Palette(p) = &app.ui.overlay else {
+        panic!("the palette is open");
+    };
+    let labels: Vec<&str> = p
+        .items
+        .iter()
+        .map(|item| match item {
+            vibe::ui::PaletteItem::Group(name) => name.as_str(),
+            vibe::ui::PaletteItem::Entry { label, .. } => label.as_str(),
+        })
+        .collect();
+    assert_eq!(
+        labels.iter().filter(|l| **l == "recent.txt").count(),
+        1,
+        "the recent file appears once: {labels:?}"
+    );
+    assert_eq!(labels.first(), Some(&"Recent"), "{labels:?}");
+    assert!(
+        labels.contains(&"Files"),
+        "the indexed files follow: {labels:?}"
+    );
+}
+
+#[test]
+fn the_finder_honours_the_configured_root() {
+    let scratch = Scratch::new();
+    scratch.file("root/inside.txt", "i");
+    scratch.file("outside.txt", "o");
+    let mut app = editor_with(scratch.path(), |cfg| {
+        cfg.files.find_root = Some("root".to_string());
+    });
+    app.open_palette(PaletteMode::Files);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while app.file_index.is_none() {
+        assert!(std::time::Instant::now() < deadline, "index never arrived");
+        app.poll_jobs();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let index = app.file_index.as_ref().unwrap();
+    assert!(index.iter().any(|p| p.contains("inside.txt")), "{index:?}");
+    assert!(
+        !index.iter().any(|p| p.contains("outside.txt")),
+        "{index:?}"
+    );
+}
+
+#[test]
+fn the_finder_reports_a_reached_limit() {
+    let scratch = Scratch::new();
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        scratch.file(name, "x");
+    }
+    let mut app = editor_with(scratch.path(), |cfg| {
+        cfg.files.find_files = 2;
+    });
+    app.open_palette(PaletteMode::Files);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while app.file_index.is_none() {
+        assert!(std::time::Instant::now() < deadline, "index never arrived");
+        app.poll_jobs();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    app.refresh_palette();
+    let rows = screen(&mut app, 100, 24);
+    assert!(
+        rows.iter().any(|r| r.contains("Showing the first 2 files")),
+        "the bound is visible:\n{}",
+        rows.join("\n")
+    );
+}
+
+#[test]
 fn the_file_picker_has_no_sections() {
     // Only the command list is a menu; a list of files has no categories to
     // divide it into.

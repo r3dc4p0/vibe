@@ -1013,14 +1013,24 @@ fn lex_markdown(line: &str) -> Vec<Token> {
 /// Cache of per-line start states so scrolling does not re-lex the whole file.
 #[derive(Debug, Default)]
 pub struct StateCache {
+    /// `states[i]` is the lexer state at the *end* of line `base_line + i`,
+    /// which is the start state of the next line.
     states: Vec<LexState>,
-    /// First line whose cached state is known to be correct.
-    valid_from: usize,
-    /// Number of lines covered by `states`.
-    len: usize,
+    /// Absolute line index of `states[0]`.
+    ///
+    /// Normally zero. A cold jump far beyond the cached range starts a bounded
+    /// catch-up window instead of lexing hundreds of thousands of lines on the
+    /// render thread; `base_line` is where that window begins.
+    base_line: usize,
     language: Option<Language>,
-    revision: u64,
 }
+
+/// How many lines a cold jump may lex before giving up on exactness.
+///
+/// Rendering one line per frame while the user jumps to line 500 000 would
+/// otherwise lex every preceding line synchronously. The window is small enough
+/// to be imperceptible and large enough that ordinary scrolling never hits it.
+const MAX_COLD_CATCHUP: usize = 2_048;
 
 impl StateCache {
     pub fn new() -> Self {
@@ -1028,20 +1038,28 @@ impl StateCache {
     }
 
     /// Invalidate from `line` onwards (called after an edit).
+    ///
+    /// Everything at or after the first changed line is no longer trustworthy:
+    /// a deletion can carry a multiline string or comment end upwards into a
+    /// different line, so the cached states have to be discarded rather than
+    /// just marked stale. Truncating is what makes a later `state_for` re-lex
+    /// from the new text instead of returning the deleted line's old state.
     pub fn invalidate_from(&mut self, line: usize) {
-        if line < self.valid_from {
-            self.valid_from = line;
+        if line <= self.base_line {
+            // The edit is before the window: nothing in the window is anchored
+            // to a trustworthy start state any more.
+            self.states.clear();
+            self.base_line = line;
+            return;
         }
-        self.len = self.len.min(line);
+        self.states.truncate(line - self.base_line);
     }
 
     /// Reset the cache entirely (language change, reload).
     pub fn reset(&mut self, language: Language) {
         self.states.clear();
-        self.valid_from = 0;
-        self.len = 0;
+        self.base_line = 0;
         self.language = Some(language);
-        self.revision = 0;
     }
 
     /// Start state for `line`, lexing forward as needed.
@@ -1054,25 +1072,39 @@ impl StateCache {
         if self.language != Some(language) {
             self.reset(language);
         }
-        if line < self.valid_from {
-            self.valid_from = line;
-        }
         if line == 0 {
             return ST_NORMAL;
         }
+
+        // A jump far past the cached range starts a fresh bounded window. The
+        // first lines of it are highlighted from `ST_NORMAL`, so a multiline
+        // construct that began above the window can be coloured approximately
+        // until it is scrolled through again; the alternative is lexing the
+        // whole file on the render thread.
+        if line > self.base_line.saturating_add(self.states.len()) + MAX_COLD_CATCHUP {
+            self.states.clear();
+            self.base_line = line.saturating_sub(MAX_COLD_CATCHUP);
+        }
+
         // Grow the state vector up to `line`.
-        while self.states.len() < line {
-            let idx = self.states.len();
+        while self.base_line + self.states.len() < line {
+            let idx = self.base_line + self.states.len();
             let text = lines(idx);
-            let start = if idx == 0 {
+            let start = if idx == self.base_line {
                 ST_NORMAL
             } else {
-                self.states.get(idx - 1).copied().unwrap_or(ST_NORMAL)
+                self.states.last().copied().unwrap_or(ST_NORMAL)
             };
             let (_, end) = lex_line(language, &text, start);
             self.states.push(end);
         }
-        self.states.get(line - 1).copied().unwrap_or(ST_NORMAL)
+        if line <= self.base_line {
+            return ST_NORMAL;
+        }
+        self.states
+            .get(line - 1 - self.base_line)
+            .copied()
+            .unwrap_or(ST_NORMAL)
     }
 }
 
@@ -1160,5 +1192,101 @@ mod tests {
             assert!(t.end() <= n, "token out of bounds");
             prev_end = t.end();
         }
+    }
+
+    fn state_at(cache: &mut StateCache, lines: &[&str], line: usize) -> LexState {
+        let owned: Vec<String> = lines.iter().map(|s| s.to_string()).collect();
+        cache.state_for(
+            line,
+            &mut |i| owned.get(i).cloned().unwrap_or_default(),
+            Language::Rust,
+        )
+    }
+
+    #[test]
+    fn deleting_a_line_relexes_the_multiline_state_after_it() {
+        let mut cache = StateCache::new();
+        assert_eq!(state_at(&mut cache, &["/*", "*/", "x"], 2), ST_NORMAL);
+
+        // Delete the closing line: line 1 is now inside the block comment.
+        cache.invalidate_from(1);
+        assert_eq!(
+            state_at(&mut cache, &["/*", "x"], 1),
+            ST_BLOCK_COMMENT,
+            "the deleted closing delimiter must not keep line 1 'normal'"
+        );
+    }
+
+    #[test]
+    fn truncation_drops_all_later_cached_states() {
+        let mut cache = StateCache::new();
+        assert_eq!(
+            state_at(&mut cache, &["/*", "*/", "/*", "a"], 3),
+            ST_BLOCK_COMMENT
+        );
+        // Remove the first comment terminator: line 1 is now inside a new
+        // comment, so the old cached "normal" state at line 2 is wrong.
+        cache.invalidate_from(1);
+        assert_eq!(
+            state_at(&mut cache, &["/*", "/*", "a"], 2),
+            ST_BLOCK_COMMENT,
+            "cached states for shifted lines cannot be reused"
+        );
+    }
+
+    #[test]
+    fn extending_a_multiline_construct_invalidates_later_lines() {
+        let mut cache = StateCache::new();
+        assert_eq!(
+            state_at(&mut cache, &["x = \"\"\"", "doc\"\"\"", "tail"], 3),
+            ST_NORMAL
+        );
+        // The terminator is deleted: line 1 is now still inside the string.
+        cache.invalidate_from(1);
+        let lines = ["x = \"\"\"".to_string(), "tail".to_string()];
+        assert_eq!(
+            cache.state_for(
+                2,
+                &mut |i| lines.get(i).cloned().unwrap_or_default(),
+                Language::Python
+            ),
+            ST_TRIPLE_DOUBLE
+        );
+    }
+
+    #[test]
+    fn a_cold_jump_lexes_a_bounded_window_not_the_whole_file() {
+        let mut cache = StateCache::new();
+        let target = MAX_COLD_CATCHUP * 10;
+        let mut asked = 0usize;
+        let state = cache.state_for(
+            target,
+            &mut |_| {
+                asked += 1;
+                "let x = 1;".to_string()
+            },
+            Language::Rust,
+        );
+        assert_eq!(state, ST_NORMAL);
+        assert!(
+            asked <= MAX_COLD_CATCHUP + 1,
+            "a jump to line {target} asked for {asked} lines"
+        );
+    }
+
+    #[test]
+    fn invalidation_before_the_window_reanchors_it() {
+        let mut cache = StateCache::new();
+        let target = MAX_COLD_CATCHUP * 2;
+        let mut lines: Vec<String> = vec!["x".to_string(); target + 1];
+        let _ = cache.state_for(target, &mut |i| lines[i].clone(), Language::Rust);
+
+        // Edit near the top: the window's first state is no longer anchored.
+        cache.invalidate_from(1);
+        lines[1] = "/*".to_string();
+        assert_eq!(
+            cache.state_for(2, &mut |i| lines[i].clone(), Language::Rust),
+            ST_BLOCK_COMMENT
+        );
     }
 }

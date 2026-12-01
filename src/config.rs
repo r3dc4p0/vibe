@@ -217,6 +217,8 @@ pub struct FileSettings {
     pub recover_unsaved: bool,
     /// Number of recent files to remember.
     pub recent_files: usize,
+    /// Maximum number of files the finder indexes.
+    pub find_files: usize,
     /// Default directory for the file finder, relative to the file or cwd.
     pub find_root: Option<String>,
 }
@@ -230,6 +232,7 @@ impl Default for FileSettings {
             watch_external_changes: true,
             recover_unsaved: true,
             recent_files: 20,
+            find_files: 50_000,
             find_root: None,
         }
     }
@@ -378,6 +381,7 @@ impl Config {
         self.editor.max_undo_mb = self.editor.max_undo_mb.clamp(1, 4096);
         self.ui.message_timeout_ms = self.ui.message_timeout_ms.min(60_000);
         self.files.recent_files = self.files.recent_files.min(500);
+        self.files.find_files = self.files.find_files.clamp(1, 1_000_000);
     }
 
     /// Effective tab width.
