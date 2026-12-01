@@ -418,7 +418,20 @@ impl App {
     /// Run until the user quits.
     pub fn run(&mut self, terminal: &mut crate::terminal::VibeTerminal) -> crate::Result<()> {
         info!("event loop started");
+        // From here on a termination signal is consumed by this loop rather
+        // than by the watcher thread, so the final recovery snapshot can be
+        // written before the process exits.
+        let _signals = crate::terminal::SignalBridge::activate();
         while self.running {
+            if let Some(signal) = crate::terminal::take_pending_signal() {
+                // A signal is an abnormal exit: keep the recovery namespace
+                // (do not claim a clean shutdown) but queue and drain the
+                // current text first.
+                self.recovery_abort = true;
+                self.shutdown();
+                info!(signal, "event loop stopped by signal");
+                return Err(crate::Error::Signal(signal));
+            }
             // A lapsed `Ctrl+K` has to be forgotten before the frame that
             // draws the bar, or the bar keeps advertising a layer that is no
             // longer waiting for anything.

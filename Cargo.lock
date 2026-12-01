@@ -1704,6 +1704,7 @@ dependencies = [
  "criterion",
  "crossterm",
  "dirs",
+ "libc",
  "memchr",
  "notify",
  "proptest",

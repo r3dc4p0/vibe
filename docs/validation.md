@@ -5,7 +5,7 @@ task ID below; a task either has a regression test, a passing lock test, or an
 explicit future verification method. Statuses describe **current evidence**, not
 intent.
 
-Last updated: 2026-12-01 (Phase 2 packets 2.1b/2.2/2.3).
+Last updated: 2026-12-01 (Phase 2 packets 2.1b/2.2/2.3/2.4).
 
 ## Baseline (recorded before any test was added)
 
@@ -47,7 +47,8 @@ the focused tests below were run.
 | Phase 1 packet 1.4c focused gates | `p0_atomic_save` 13/13, filesystem unit tests 37/37, `p0_save_as` 20/20, full `cargo test --all-features` **837 passed, 1 ignored, 0 failed** |
 | Phase 1 packet 1.5 focused gates | `external_conflict` 15/15, filesystem unit tests 39/39, `p0_save_flows` 25/25, `p0_save_as` 20/20, `workflow` 25/25; full `cargo test --all-features` **854 passed, 1 ignored, 0 failed** |
 | Phase 2 packet 2.1a focused gates | `recovery_isolation` 28/28, legacy `recovery` 10/10, `recovery::*` unit tests 27/27 (v2 codecs/fs 17, legacy v1 7, App policy 3); packet-file rustfmt check clean; strict clippy `--all-targets --all-features -- -D warnings` clean |
-| Phase 2 packets 2.1b/2.2/2.3 focused gates | `recovery` 25/25, `recovery_isolation` 28/28, `app::recovery` unit tests 7/7, `recovery::*` library tests 31/31, `p0_save_flows` 25/25, `p0_save_as` 20/20, `p0_atomic_save` 13/13, `external_conflict` 15/15, `workflow` 25/25, `features` 24/24; full `cargo test --all-features` **928 passed, 3 ignored, 0 failed**; `cargo fmt --all -- --check` exit 0; strict clippy `--all-targets --all-features -- -D warnings` clean |
+| Phase 2 packets 2.1b/2.2/2.3 focused gates | `recovery` 25/25, `recovery_isolation` 28/28, `app::recovery` unit tests 7/7, `recovery::*` library tests 31/31, `p0_save_flows` 25/25, `p0_save_as` 20/20, `p0_atomic_save` 13/13, `external_conflict` 15/15, `workflow` 25/25, `features` 24/24; full `cargo test --all-features` **929 passed, 3 ignored, 0 failed**; `cargo fmt --all -- --check` exit 0; strict clippy `--all-targets --all-features -- -D warnings` clean |
+| Phase 2.4 terminal gate | `terminal::tests` 10/10; `tests/terminal_lifecycle.rs` 4/4 (1 ignored child case); PTY cases cover watcher exit and event-loop bridge consumption | `cargo test --test terminal_lifecycle` |
 | Phase 1 overall gate | **Passed GLM independent review**: no known silent overwrite, force-write conflict, partial replacement or failed-save corruption in reviewed paths. macOS runtime evidence; Windows/non-Unix identity and replacement limits remain explicitly unverified until Phase 7 |
 
 ## Phase checklist
@@ -65,6 +66,7 @@ the focused tests below were run.
 | 1.5 | External deletion/change compare, reload and save choices | DeepSeek + Kimi integration | Complete on macOS | `P0-EXTERNAL-01..06`; 15 focused tests and 854-test suite green | **GLM passed overall Phase 1** after single-capture and compare-baseline fixes |
 | 2.1a | Versioned per-process recovery storage, App policy unchanged | DeepSeek | Complete on macOS (storage only) | `tests/recovery_isolation.rs` 28/28; legacy `tests/recovery.rs` 10/10; format/fs unit tests 27/27; consume identity/refusal tests; isolated child-process orphan test; fmt and strict clippy clean | **GLM passed storage gate** |
 | 2.1b/2.2/2.3 | App v2 recovery integration, bounded latest-wins worker, orphan adoption, format-preserving restore, safe shutdown | DeepSeek | Complete on macOS | `tests/recovery.rs` 25/25 (crash/clean, external/missing conflict, UTF-16LE/BE+BOM+CRLF, >8 MiB, two Apps, newest-first orphan conflicts with older retained, identical duplicate dedupe, forced shutdown inside debounce, orphan publish-before-consume, repeated adoption, closed/saved removal, dirty shutdown, real child crash); `app::recovery` 7/7 (aborted shutdown queues latest text, disconnected worker visible, retry/fingerprint/latest-wins); isolation 28/28; save/conflict/workflow/features focused suites green; full suite 928 passed/0 failed; fmt and strict clippy clean | **GLM passed core integration gate** after final-state queueing, newest-first adoption and worker-error fixes |
+| 2.4 | Staged transactional terminal setup, exactly-once restoration, signal watcher, event-loop signal bridge | DeepSeek | Complete on macOS (Unix) | `src/terminal.rs` unit tests 10/10 (per-stage rollback, rejected enhancement is degradation, pop-once, panic-claim/guard-once, first-signal-wins); `tests/terminal_lifecycle.rs` 4/4 PTY child tests (SIGINT/TERM/HUP/QUIT each restore once with `128+signal`; watcher and event-loop bridge paths; explicit/Drop restore once; panic hook once); full suite 929 passed/3 ignored/0 failed; fmt and strict clippy clean | Self-review only: independent GLM review unavailable (provider usage limit); bridge and watcher have dedicated PTY regressions |
 | 2+ | Domain audits | TBD | Not started | matrix rows marked Pending audit | pending |
 
 ## P0 findings
@@ -379,7 +381,7 @@ their guarantees. Each row names the intended first verification method.
 | Folds | — | `tests/folding.rs` not audited | Pending audit |
 | Navigation | — | `tests/scrolling.rs`, `tests/repeat.rs` not audited | Pending audit |
 | UI / rendering | — | `tests/ui_render.rs`, `tests/ui_style.rs` not audited | Pending audit |
-| Terminal lifecycle | — | `src/terminal.rs`; no focused regression in this phase | Pending audit |
+| Terminal lifecycle | `P1-TERM-01..04` | `src/terminal.rs`; `tests/terminal_lifecycle.rs` 4/4 PTY tests | 2.4 complete |
 | Configuration | — | `src/config.rs`; no focused regression in this phase | Pending audit |
 | Performance | — | `benches/core_bench.rs`, `tests/search_large.rs` not audited | Pending audit |
 | Documentation | — | `docs/architecture.md` claims reviewed only where P0 contradicted them | Pending audit |
@@ -437,11 +439,10 @@ their guarantees. Each row names the intended first verification method.
     `expect-absent` publication and stronger confirmed identity are implemented
     in 1.4b. (c) Save As inherits the fixed dangling-symlink behavior; both
     primitive and real-App dangling-link tests cover the link-preserving path.
-11. **Multi-process recovery.** The recovery snapshot uses one fixed file per
-    data directory. A failed/cancelled batch no longer reaches shutdown, so its
-    own snapshot is retained (`P0-QUITALL-05`), but two processes sharing a data
-    directory still cannot distinguish ownership. That needs Phase 2 design;
-    this packet only guarantees no premature clear.
+11. **Multi-process recovery — resolved in Phase 2.** v1 used one fixed file per
+    data directory, so two live processes could not distinguish ownership. v2
+    gives every process a private session namespace guarded by `flock`; the App
+    path never writes v1. Diagnostics for orphan sessions remain manual by design.
 12. **Ordinary Quit with `confirm_unsaved=false`.** A normal `Ctrl+Q` may still
     discard without the prompt, as documented. Quit All does not: it always
     saves and never exits dirty.
@@ -482,6 +483,20 @@ their guarantees. Each row names the intended first verification method.
     the real profile. If `warn_external_change` is disabled, the save-conflict
     prompt remains subject to that user setting even though the recovered baseline
     itself is correct.
+
+16. **Phase 2.4 terminal lifecycle.** Setup is staged and rolls back only the
+    stages that succeeded; restoration is single-owner through an atomic claim,
+    so `Drop`, the panic hook, the watcher and the event-loop bridge can all call
+    it without writing teardown twice. Signal handlers only record the signal and
+    write to a self-pipe. With no event loop active, the watcher restores and
+    exits with `128 + signal`. While `App::run` is active, the bridge consumes
+    the signal, performs the abnormal shutdown (queue + drain the final recovery
+    state, keep the namespace) and returns `Error::Signal`; the watcher parks.
+    The watcher's grace period is a bounded fallback, not a synchronization
+    primitive: a loop stuck for longer than two seconds still gets the terminal
+    restored and the process terminated. Unix-only plumbing; Windows terminal
+    behavior is not claimed. Independent review of this packet was unavailable
+    (provider usage limit), so the gate rests on the PTY regressions above.
 
 ## Recommended Phase 1 packets
 

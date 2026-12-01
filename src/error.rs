@@ -50,6 +50,12 @@ pub enum Error {
 
     #[error("{0}")]
     Message(String),
+
+    /// The process received a termination signal while running the event
+    /// loop. The terminal has been restored; `main` maps this to the
+    /// conventional `128 + signal` shell status.
+    #[error("terminated by signal {0}")]
+    Signal(i32),
 }
 
 impl Error {

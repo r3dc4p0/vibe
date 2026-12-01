@@ -839,11 +839,31 @@ must wipe before it draws.
 
 ### Terminal lifecycle
 
-`TerminalGuard` is a RAII guard: raw mode, alternate screen, bracketed paste and
-(optionally) the Kitty keyboard protocol are enabled in `enter` and restored in
-`Drop`. A panic hook restores the terminal *before* the panic message prints, and
-`signal-hook` handlers do the same for `SIGTERM`, `SIGINT`, `SIGHUP` and
-`SIGQUIT`. A crash therefore never leaves the user with a broken shell.
+`TerminalGuard` owns every mode Vibe acquires. Setup is staged — raw mode,
+alternate screen, bracketed paste, mouse, Kitty keyboard protocol — and each
+stage is published only after its syscall succeeds. A later setup failure rolls
+back exactly the stages that were acquired, in reverse order, so a partial
+startup never escapes.
+
+Restoration has one owner. `restore_terminal` atomically claims the published
+stages; the first caller writes the teardown sequences and every later caller
+(normal `Drop`, the panic hook, the signal watcher, the event-loop bridge) is a
+no-op. A panic hook restores *before* the panic message prints, so release
+builds that abort still leave a usable shell.
+
+`SIGTERM`, `SIGINT`, `SIGHUP` and `SIGQUIT` are installed before any mode
+changes. The handler only records the signal and writes one byte to a
+self-pipe; both are async-signal-safe. A normal watcher thread does the actual
+restoration and exits with `128 + signal`.
+
+When `App::run` is active it registers as a signal consumer
+(`SignalBridge`). The watcher then records the signal and waits a bounded grace
+period instead of racing the loop to `_exit`. The loop takes the signal at the
+top of the next frame, marks the exit as abnormal (`recovery_abort`), queues and
+drains the final recovery state without removing the namespace, and returns
+`Error::Signal`. `main` restores the terminal and exits with `128 + signal`. If
+the loop is not running or does not respond, the watcher falls back to its own
+restore-and-exit path.
 
 Keyboard enhancement is negotiated by *name* (`$TERM`, `$TERM_PROGRAM`,
 `$KITTY_WINDOW_ID`, `$WEZTERM_PANE`) rather than by probing, because crossterm's

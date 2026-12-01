@@ -198,6 +198,11 @@ fn main() -> ExitCode {
     let enhancement =
         Enhancement::parse(&config.terminal.keyboard_enhancement).unwrap_or(Enhancement::Auto);
 
+    // Install before any terminal mode is changed. The handlers only record
+    // the signal and wake a self-pipe; a normal watcher thread restores the
+    // terminal in a context where crossterm calls are safe.
+    vibe::terminal::install_signal_handlers();
+
     let mut guard = match TerminalGuard::enter(config.ui.mouse, enhancement) {
         Ok(g) => g,
         Err(e) => {
@@ -205,7 +210,6 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    vibe::terminal::install_signal_handlers();
 
     let mut terminal = match guard.terminal() {
         Ok(t) => t,
@@ -229,10 +233,22 @@ fn main() -> ExitCode {
     } else {
         app.run(&mut terminal)
     };
+
+    // The loop normally consumes a termination signal itself and returns
+    // `Error::Signal`. This fallback covers a signal that landed after the
+    // loop returned and the (unlikely) case where the watcher thread could
+    // not be started.
+    let pending = vibe::terminal::take_pending_signal();
     guard.restore();
 
     match result {
-        Ok(()) => ExitCode::from(app.exit_code as u8),
+        Ok(()) => match pending {
+            Some(signal) => ExitCode::from(vibe::terminal::signal_exit_status(signal) as u8),
+            None => ExitCode::from(app.exit_code as u8),
+        },
+        Err(vibe::Error::Signal(signal)) => {
+            ExitCode::from(vibe::terminal::signal_exit_status(signal) as u8)
+        }
         Err(e) => {
             eprintln!("vibe: {e}");
             ExitCode::from(1)
