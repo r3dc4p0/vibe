@@ -279,6 +279,43 @@ impl App {
         None
     }
 
+    /// Open a startup target, placing the cursor when the document is ready.
+    ///
+    /// The position arrives one-based from the command line and is converted
+    /// here, once. A large file is still loading when this returns, so the
+    /// position waits on the request instead of being applied to whatever
+    /// buffer happens to be in front.
+    pub fn open_target(&mut self, target: super::OpenTarget) {
+        let path = target.path.clone();
+        let request = self.open_path(path.clone());
+        let Some(line) = target.line else {
+            return;
+        };
+        let position = (
+            line.saturating_sub(1),
+            target.column.unwrap_or(1).saturating_sub(1),
+        );
+        match request {
+            Some(request) => {
+                self.pending_open_cursor.insert(request, position);
+            }
+            None => {
+                // Opened synchronously, or already open: the document is the
+                // one in front. A path that failed to open leaves the blank
+                // buffer there, and moving its cursor is harmless.
+                let open = self
+                    .buffers
+                    .iter()
+                    .any(|b| b.path().map(|p| same_file(p, &path)).unwrap_or(false));
+                if open {
+                    if let Some(doc) = self.active_doc_mut() {
+                        doc.goto_line_col(position.0, position.1);
+                    }
+                }
+            }
+        }
+    }
+
     /// Put an already-built buffer in place.
     ///
     /// Split from [`build_document`] so the worker can hand over a finished
@@ -316,6 +353,14 @@ impl App {
     /// the scratch buffer it had.
     /// Returns the index the document ended up at.
     pub(crate) fn adopt(&mut self, doc: Document) -> usize {
+        let mut doc = doc;
+        // Every document passes through here, including ones built on a worker
+        // thread, so this is the one place the configured undo caps have to be
+        // applied.
+        doc.set_history_limits(
+            self.config.editor.max_undo_entries,
+            self.config.editor.max_undo_mb,
+        );
         match self.replaceable_blank() {
             Some(idx) => {
                 let old = self.buffers[idx].id();
@@ -368,8 +413,19 @@ impl App {
         }
     }
 
+    /// A new untitled buffer that already honours the configured undo caps.
+    pub(crate) fn blank_document(&self) -> Document {
+        let mut doc = Document::untitled();
+        doc.set_history_limits(
+            self.config.editor.max_undo_entries,
+            self.config.editor.max_undo_mb,
+        );
+        doc
+    }
+
     pub fn new_buffer(&mut self) {
-        self.buffers.push(Document::untitled());
+        let doc = self.blank_document();
+        self.buffers.push(doc);
         self.set_active_buffer(self.buffers.len() - 1);
         self.search.clear();
         self.info("New buffer");
@@ -421,7 +477,8 @@ impl App {
                 self.clean_exit = true;
                 self.running = false;
             } else {
-                self.buffers.push(Document::untitled());
+                let doc = self.blank_document();
+                self.buffers.push(doc);
                 self.panes.clear();
                 self.ensure_panes();
             }

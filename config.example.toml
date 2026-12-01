@@ -83,7 +83,10 @@ show_hints = true
 show_tabs = true
 # Mouse wheel scrolling, click to place the cursor, double-click to select a word.
 mouse = true
-# How long notifications stay on screen.
+# How long informational notifications stay on screen, in milliseconds. Warnings
+# and errors ignore this: they stay until they are replaced or the message
+# centre (Command Palette -> Show Messages) is cleared, because "could not save"
+# is not something to miss while looking away.
 message_timeout_ms = 4000
 # Show the application bar at the top.
 show_topbar = true
@@ -105,6 +108,14 @@ watch_external_changes = true
 recover_unsaved = true
 # How many entries to remember for Ctrl+P / the open prompt.
 recent_files = 20
+# How many files the Quick Open walk may index. This is a latency budget for
+# typing, not a statement about the project: when the cap is reached the last
+# row of the picker says so instead of pretending the list is complete.
+find_files = 50000
+# Directory the Quick Open walk starts from, relative to the working directory.
+# Unset means the working directory itself. Recent files are always offered,
+# even when they live outside this root.
+# find_root = "."
 
 [terminal]
 # Kitty keyboard protocol: "auto" (enable when the terminal is known to support

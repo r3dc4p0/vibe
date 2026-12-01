@@ -328,7 +328,17 @@ pub fn is_text_input(event: &KeyEvent) -> bool {
     match event.code {
         KeyCode::Char(_) => {
             let mods = event.modifiers;
-            !mods.contains(KeyModifiers::CONTROL) && !mods.contains(KeyModifiers::ALT)
+            // A Super/Cmd/Meta chord is not text. Terminals that forward the
+            // macOS Command key report it as a character with SUPER set, and
+            // inserting `c` because somebody pressed Cmd+C is worse than doing
+            // nothing: the character lands in the file.
+            !mods.intersects(
+                KeyModifiers::CONTROL
+                    | KeyModifiers::ALT
+                    | KeyModifiers::SUPER
+                    | KeyModifiers::HYPER
+                    | KeyModifiers::META,
+            )
         }
         _ => false,
     }

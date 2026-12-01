@@ -212,7 +212,7 @@ mod tests {
     fn finds_simple_occurrences() {
         assert_eq!(find("abcabc", "abc", true), vec![0, 3]);
         assert_eq!(find("abcabc", "bc", true), vec![1, 4]);
-        assert_eq!(find("abc", "zzz", true), vec![]);
+        assert_eq!(find("abc", "zzz", true), Vec::<usize>::new());
     }
 
     #[test]

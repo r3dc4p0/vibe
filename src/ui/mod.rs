@@ -52,6 +52,31 @@ impl Message {
             born: Instant::now(),
         }
     }
+
+    /// How long ago this message was raised.
+    pub fn age(&self) -> std::time::Duration {
+        Instant::now().duration_since(self.born)
+    }
+
+    /// Whether this message disappears on its own.
+    ///
+    /// Informational confirmations are transient by nature — "Saved 3 buffers"
+    /// is stale a few seconds later. A warning or an error is not: it describes
+    /// something the user has to act on, and a message that says a save failed
+    /// and then vanishes after four seconds is a message that failed to say it.
+    pub fn expires(&self) -> bool {
+        matches!(self.level, Level::Info | Level::Success)
+    }
+
+    /// A one-word label for the message centre.
+    pub fn label(&self) -> &'static str {
+        match self.level {
+            Level::Info => "info",
+            Level::Success => "ok",
+            Level::Warn => "warn",
+            Level::Error => "error",
+        }
+    }
 }
 
 /// Which picker a [`Palette`] is running.
@@ -72,6 +97,12 @@ pub enum PaletteAction {
     Run(Command),
     OpenFile(std::path::PathBuf),
     CompareFile(std::path::PathBuf),
+    /// A row that is visible but cannot run here.
+    ///
+    /// It is shown rather than hidden so the command can still be *found* —
+    /// "where is Delete Line?" has an answer even while a comparison is open —
+    /// and selecting it says why instead of doing nothing.
+    Blocked(String),
 }
 
 /// One row in the palette.
@@ -349,6 +380,12 @@ pub struct HelpState {
     pub scroll: usize,
 }
 
+/// Message centre scroll state.
+#[derive(Debug, Clone, Default)]
+pub struct MessageLogState {
+    pub scroll: usize,
+}
+
 /// Key report state: where the list is scrolled, and the last key that arrived.
 ///
 /// The last key is the whole point. Everything else in the report is inference
@@ -383,6 +420,8 @@ pub enum Overlay {
     Confirm(Confirm),
     Help(HelpState),
     KeyReport(KeyReportState),
+    /// Recent messages, including the ones that have left the toast stack.
+    Messages(MessageLogState),
 }
 
 impl Overlay {
@@ -399,6 +438,7 @@ impl Overlay {
             Overlay::Confirm(_) => OverlayKind::Confirm,
             Overlay::Help(_) => OverlayKind::Help,
             Overlay::KeyReport(_) => OverlayKind::KeyReport,
+            Overlay::Messages(_) => OverlayKind::Messages,
         }
     }
 
@@ -539,24 +579,43 @@ pub struct BookmarkHit {
 
 impl UiState {
     /// Messages that are still within their display window.
-    pub fn visible_messages(&self) -> Vec<&Message> {
-        let now = Instant::now();
+    ///
+    /// `timeout_ms` is `ui.message_timeout_ms`. It applies to the transient
+    /// levels only: warnings and errors stay until they are pushed out of the
+    /// history, because they are the ones a user must still be able to read
+    /// after looking away.
+    pub fn visible_messages(&self, timeout_ms: u64) -> Vec<&Message> {
         self.messages
             .iter()
-            .filter(|m| now.duration_since(m.born).as_millis() < 4_000)
+            .filter(|m| !m.expires() || m.age().as_millis() < u128::from(timeout_ms))
             .collect()
     }
 
-    /// Drop expired messages and cap the queue.
+    /// Drop the oldest messages beyond the history cap.
+    ///
+    /// Nothing is dropped for age. The toast stack only shows the newest few,
+    /// so an old error costs a line of memory rather than a line of screen —
+    /// and it is still there when the user opens the message centre to find out
+    /// what that flash was about.
     pub fn prune(&mut self) {
-        let now = Instant::now();
-        self.messages
-            .retain(|m| now.duration_since(m.born).as_millis() < 8_000);
-        while self.messages.len() > 16 {
+        while self.messages.len() > MESSAGE_HISTORY {
             self.messages.remove(0);
         }
     }
+
+    /// Forget every message, including the persistent ones.
+    pub fn clear_messages(&mut self) {
+        self.messages.clear();
+        self.status = None;
+    }
 }
+
+/// How many messages are kept for the message centre.
+///
+/// A session can run for hours; the number is large enough to cover "what did
+/// it say when the save failed" and small enough that the history is not a
+/// leak.
+pub const MESSAGE_HISTORY: usize = 200;
 
 /// Compute the row rectangles for the whole window.
 struct Layout {

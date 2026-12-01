@@ -117,6 +117,7 @@ pub enum Command {
     ToggleFold,
     FoldAll,
     UnfoldAll,
+    ToggleBookmark,
     ToggleBookmarkPanel,
     FocusBookmarkPanel,
     WordCount,
@@ -125,6 +126,7 @@ pub enum Command {
     // Help
     Help,
     KeyReport,
+    Messages,
     CommandPalette,
 }
 
@@ -149,8 +151,24 @@ impl Command {
                 | Command::ToggleUiStyle
                 | Command::Help
                 | Command::KeyReport
+                | Command::Messages
                 | Command::CommandPalette
         )
+    }
+
+    /// Why this command cannot run in the current context, if it cannot.
+    ///
+    /// The palette uses this to say why a row is not runnable instead of
+    /// offering it and doing nothing: a command that silently no-ops is
+    /// indistinguishable from one that is broken.
+    pub fn blocked_reason(self, diff_open: bool, has_buffer: bool) -> Option<&'static str> {
+        if !has_buffer && self.needs_buffer() {
+            return Some("no buffer in this pane");
+        }
+        if diff_open && !self.allowed_in_diff() {
+            return Some("close the comparison first (Esc)");
+        }
+        None
     }
 
     /// Every command, in palette order.
@@ -219,12 +237,14 @@ impl Command {
         Command::ToggleFold,
         Command::FoldAll,
         Command::UnfoldAll,
+        Command::ToggleBookmark,
         Command::ToggleBookmarkPanel,
         Command::FocusBookmarkPanel,
         Command::WordCount,
         Command::ShowStats,
         Command::Help,
         Command::KeyReport,
+        Command::Messages,
         Command::CommandPalette,
     ];
 
@@ -295,12 +315,14 @@ impl Command {
             Command::ToggleFold => "view.toggleFold",
             Command::FoldAll => "view.foldAll",
             Command::UnfoldAll => "view.unfoldAll",
+            Command::ToggleBookmark => "view.toggleBookmark",
             Command::ToggleBookmarkPanel => "view.toggleBookmarkPanel",
             Command::FocusBookmarkPanel => "view.focusBookmarkPanel",
             Command::WordCount => "view.wordCount",
             Command::ShowStats => "view.stats",
             Command::Help => "help.show",
             Command::KeyReport => "help.keyReport",
+            Command::Messages => "help.messages",
             Command::CommandPalette => "help.commandPalette",
         }
     }
@@ -372,12 +394,14 @@ impl Command {
             Command::ToggleFold => "Toggle Fold",
             Command::FoldAll => "Fold All",
             Command::UnfoldAll => "Unfold All",
+            Command::ToggleBookmark => "Toggle Bookmark on This Line",
             Command::ToggleBookmarkPanel => "Toggle Bookmark Panel",
             Command::FocusBookmarkPanel => "Focus Bookmark Panel",
             Command::WordCount => "Word Count",
             Command::ShowStats => "Document Statistics",
             Command::Help => "Keyboard Shortcuts",
             Command::KeyReport => "Which Keys Reach Vibe",
+            Command::Messages => "Show Messages",
             Command::CommandPalette => "Command Palette…",
         }
     }
@@ -449,6 +473,7 @@ impl Command {
             | Command::ToggleFold
             | Command::FoldAll
             | Command::UnfoldAll
+            | Command::ToggleBookmark
             | Command::ToggleBookmarkPanel
             | Command::FocusBookmarkPanel
             | Command::WordCount
@@ -456,7 +481,9 @@ impl Command {
             | Command::DiffNextChange
             | Command::DiffPrevChange
             | Command::ShowStats => Category::View,
-            Command::Help | Command::KeyReport | Command::CommandPalette => Category::Help,
+            Command::Help | Command::KeyReport | Command::Messages | Command::CommandPalette => {
+                Category::Help
+            }
         }
     }
 
@@ -491,6 +518,10 @@ impl Command {
             Command::PrevBuffer => &["ctrl+shift+tab"],
             Command::Help => &["f1"],
             Command::KeyReport => &["f2"],
+            // No default chord: `alt+m` and `ctrl+shift+m` are both claimed by
+            // something in some terminal. The palette reaches it, and F1 lists
+            // it, which is what the plan asks for.
+            Command::Messages => &[],
             Command::Quit => &["ctrl+q"],
             Command::QuitAll => &["ctrl+shift+q"],
             Command::FindNext => &["f3"],
@@ -585,6 +616,7 @@ impl Command {
                 | Command::DiffPrevChange
                 | Command::Help
                 | Command::KeyReport
+                | Command::Messages
                 | Command::SplitPane
                 | Command::ClosePane
                 | Command::ToggleTheme
@@ -624,7 +656,7 @@ mod tests {
     fn all_variants_are_listed() {
         // Guards against forgetting to add a new variant to `ALL`, which would
         // make it invisible to the palette and the keymap builder.
-        assert_eq!(Command::ALL.len(), 71);
+        assert_eq!(Command::ALL.len(), 73);
     }
 
     #[test]

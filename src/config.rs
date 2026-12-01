@@ -284,6 +284,57 @@ pub struct LoadedConfig {
     pub path: PathBuf,
 }
 
+/// Sections the file may contain. Anything else is reported rather than
+/// silently ignored, because a misspelled section is a setting the user thinks
+/// is in effect.
+const KNOWN_SECTIONS: &[&str] = &["editor", "ui", "files", "terminal", "keys", "colors"];
+
+/// Warn about keys that no field claims.
+///
+/// The known names come from serializing the defaults, so this list cannot
+/// drift from the structs: a new field is recognised the moment it exists.
+fn unknown_field_warnings(table: &toml::Table) -> Vec<String> {
+    let mut out = Vec::new();
+    let sections: [(&str, Option<toml::Table>); 4] = [
+        (
+            "editor",
+            toml::Value::try_from(EditorSettings::default())
+                .ok()
+                .and_then(|v| v.as_table().cloned()),
+        ),
+        (
+            "ui",
+            toml::Value::try_from(UiSettings::default())
+                .ok()
+                .and_then(|v| v.as_table().cloned()),
+        ),
+        (
+            "files",
+            toml::Value::try_from(FileSettings::default())
+                .ok()
+                .and_then(|v| v.as_table().cloned()),
+        ),
+        (
+            "terminal",
+            toml::Value::try_from(TerminalSettings::default())
+                .ok()
+                .and_then(|v| v.as_table().cloned()),
+        ),
+    ];
+    for (name, default) in sections {
+        let (Some(section), Some(default)) = (table.get(name).and_then(|v| v.as_table()), default)
+        else {
+            continue;
+        };
+        for key in section.keys() {
+            if !default.contains_key(key) {
+                out.push(format!("unknown key {name}.{key}; it has no effect"));
+            }
+        }
+    }
+    out
+}
+
 impl Config {
     /// Load from `path`, or return defaults when the file does not exist.
     pub fn load_or_default(path: Option<&Path>) -> LoadedConfig {
@@ -324,10 +375,70 @@ impl Config {
     }
 
     /// Parse and validate TOML.
+    ///
+    /// A syntax error still fails the whole file — there is no way to guess
+    /// what a broken document meant. A *type* error in one section does not:
+    /// the other sections are deserialized independently, so a typo in
+    /// `[editor]` cannot silently reset somebody's key bindings and colours.
+    /// The warning names the section and the field.
     pub fn from_toml(text: &str) -> Result<(Config, Vec<String>)> {
-        let config: Config =
+        let value: toml::Value =
             toml::from_str(text).map_err(|e| Error::Config(e.message().to_string()))?;
-        Ok((config, Vec::new()))
+        let table = value
+            .as_table()
+            .ok_or_else(|| Error::Config("the configuration must be a table".to_string()))?;
+
+        let mut config = Config::default();
+        let mut warnings = Vec::new();
+
+        for key in table.keys() {
+            if !KNOWN_SECTIONS.contains(&key.as_str()) {
+                warnings.push(format!(
+                    "unknown section [{key}]; known sections are {}",
+                    KNOWN_SECTIONS.join(", ")
+                ));
+            }
+        }
+
+        if let Some(section) = table.get("editor") {
+            match section.clone().try_into::<EditorSettings>() {
+                Ok(v) => config.editor = v,
+                Err(e) => warnings.push(format!("[editor] ignored: {e}; using defaults")),
+            }
+        }
+        if let Some(section) = table.get("ui") {
+            match section.clone().try_into::<UiSettings>() {
+                Ok(v) => config.ui = v,
+                Err(e) => warnings.push(format!("[ui] ignored: {e}; using defaults")),
+            }
+        }
+        if let Some(section) = table.get("files") {
+            match section.clone().try_into::<FileSettings>() {
+                Ok(v) => config.files = v,
+                Err(e) => warnings.push(format!("[files] ignored: {e}; using defaults")),
+            }
+        }
+        if let Some(section) = table.get("terminal") {
+            match section.clone().try_into::<TerminalSettings>() {
+                Ok(v) => config.terminal = v,
+                Err(e) => warnings.push(format!("[terminal] ignored: {e}; using defaults")),
+            }
+        }
+        if let Some(section) = table.get("keys") {
+            match section.clone().try_into::<BTreeMap<String, String>>() {
+                Ok(v) => config.keys = v,
+                Err(e) => warnings.push(format!("[keys] ignored: {e}; no overrides applied")),
+            }
+        }
+        if let Some(section) = table.get("colors") {
+            match section.clone().try_into::<BTreeMap<String, String>>() {
+                Ok(v) => config.colors = v,
+                Err(e) => warnings.push(format!("[colors] ignored: {e}; no overrides applied")),
+            }
+        }
+
+        warnings.extend(unknown_field_warnings(table));
+        Ok((config, warnings))
     }
 
     /// Serialize back to TOML (used by tests and `--print-config`).
@@ -365,6 +476,48 @@ impl Config {
         }
         if self.files.recent_files > 500 {
             warnings.push("files.recent_files capped at 500".to_string());
+        }
+        if self.files.find_files == 0 || self.files.find_files > 1_000_000 {
+            warnings.push(format!(
+                "files.find_files={} is out of range 1..=1000000; clamped",
+                self.files.find_files
+            ));
+        }
+        if self.editor.max_undo_entries < 10 {
+            warnings.push(format!(
+                "editor.max_undo_entries={} is below the minimum 10; using 10",
+                self.editor.max_undo_entries
+            ));
+        }
+        if self.editor.max_undo_mb > 4096 {
+            warnings.push("editor.max_undo_mb capped at 4096".to_string());
+        }
+        if crate::theme::Theme::by_name(&self.ui.theme).is_none() {
+            warnings.push(format!(
+                "ui.theme='{}' is not a known theme; using vibe-dark",
+                self.ui.theme
+            ));
+        }
+        if crate::clipboard::ClipboardMode::parse(&self.editor.clipboard).is_none() {
+            warnings.push(format!(
+                "editor.clipboard='{}' is not one of auto, system, terminal, internal; using auto",
+                self.editor.clipboard
+            ));
+        }
+        // Key overrides are checked here as well as when they are applied, so
+        // `--print-config` can report a typo without starting the editor.
+        for (chord, id) in &self.keys {
+            if crate::keymap::KeyChord::parse(chord).is_none() {
+                warnings.push(format!("keys: '{chord}' is not a key chord; ignored"));
+            } else if !id.is_empty() && crate::commands::Command::from_id(id).is_none() {
+                warnings.push(format!(
+                    "keys: '{chord}' is bound to unknown command '{id}'; ignored"
+                ));
+            }
+        }
+        let mut probe = crate::theme::Theme::dark();
+        for problem in probe.apply_overrides(&self.colors) {
+            warnings.push(format!("colors: {problem}"));
         }
         warnings
     }

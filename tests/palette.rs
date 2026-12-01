@@ -237,20 +237,26 @@ fn typing_flattens_the_list() {
 fn the_footer_counts_commands_not_headings() {
     let scratch = Scratch::new();
     let mut app = palette(&scratch);
+    // The footer counts rows, not headings, and the count must agree with the
+    // registry rather than with a number typed into the test.
+    let total = vibe::commands::Command::ALL.len();
+    let first = format!("1/{total}");
+    let last = format!("{total}/{total}");
     let rows = screen(&mut app, 100, 40);
     assert!(
-        rows.iter().any(|r| r.contains("1/71")),
-        "the first of seventy-one commands:\n{}",
+        rows.iter().any(|r| r.contains(&first)),
+        "the first of {total} commands:\n{}",
         rows.join("\n")
     );
 
-    for _ in 0..10 {
+    for _ in 0..(total / 5 + 4) {
         plain(&mut app, KeyCode::PageDown);
     }
     let rows = screen(&mut app, 100, 40);
     assert!(
-        rows.iter().any(|r| r.contains("71/71")),
-        "and the last is still seventy-one, with the headings uncounted"
+        rows.iter().any(|r| r.contains(&last)),
+        "and the last is still {total}, with the headings uncounted:\n{}",
+        rows.join("\n")
     );
 }
 

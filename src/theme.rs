@@ -138,23 +138,37 @@ fn rgb(hex: &str) -> Option<Color> {
     Some(Color::Rgb(r, g, b))
 }
 
-/// Parse a colour from configuration. Accepts `#rrggbb` and a few names.
+/// Parse a colour from configuration.
+///
+/// Accepts `#rrggbb` and the sixteen ANSI names, in the spellings people
+/// actually write: `darkgray` and `darkgrey`, `bright_black` and
+/// `bright-black`. The dim eight are the normal ANSI colours; the bright eight
+/// are what a terminal shows for the bold/intense variant, which is why
+/// `lightred` and `bright_red` mean the same thing here.
 pub fn parse_color(value: &str) -> Option<Color> {
     let v = value.trim();
     if let Some(c) = rgb(v) {
         return Some(c);
     }
-    match v.to_ascii_lowercase().as_str() {
-        "black" => Some(Color::Black),
-        "red" => Some(Color::Red),
-        "green" => Some(Color::Green),
-        "yellow" => Some(Color::Yellow),
-        "blue" => Some(Color::Blue),
-        "magenta" => Some(Color::Magenta),
-        "cyan" => Some(Color::Cyan),
+    // `bright-red`, `bright_red`, `brightred` and `BRIGHT RED` are one name.
+    let normalised = v.to_ascii_lowercase().replace(['-', '_', ' '], "");
+    match normalised.as_str() {
+        "black" | "darkblack" => Some(Color::Black),
+        "red" | "darkred" => Some(Color::Red),
+        "green" | "darkgreen" => Some(Color::Green),
+        "yellow" | "darkyellow" | "olive" => Some(Color::Yellow),
+        "blue" | "darkblue" => Some(Color::Blue),
+        "magenta" | "darkmagenta" | "purple" => Some(Color::Magenta),
+        "cyan" | "darkcyan" | "teal" => Some(Color::Cyan),
         "gray" | "grey" => Some(Color::Gray),
-        "darkgray" | "darkgrey" => Some(Color::DarkGray),
-        "white" => Some(Color::White),
+        "darkgray" | "darkgrey" | "brightblack" | "lightblack" => Some(Color::DarkGray),
+        "brightred" | "lightred" => Some(Color::LightRed),
+        "brightgreen" | "lightgreen" => Some(Color::LightGreen),
+        "brightyellow" | "lightyellow" => Some(Color::LightYellow),
+        "brightblue" | "lightblue" => Some(Color::LightBlue),
+        "brightmagenta" | "lightmagenta" => Some(Color::LightMagenta),
+        "brightcyan" | "lightcyan" => Some(Color::LightCyan),
+        "white" | "brightwhite" | "lightwhite" => Some(Color::White),
         "reset" | "default" => Some(Color::Reset),
         _ => None,
     }
@@ -466,6 +480,41 @@ mod tests {
         assert_eq!(parse_color("#12345"), None);
         assert_eq!(parse_color("nonsense"), None);
         assert_eq!(parse_color("red"), Some(Color::Red));
+    }
+
+    #[test]
+    fn every_documented_ansi_name_resolves() {
+        // `config.example.toml` promises the sixteen ANSI names; a name that
+        // does not resolve is silently ignored by `apply_overrides`, so the
+        // documentation would quietly be a lie.
+        for name in [
+            "black",
+            "red",
+            "green",
+            "yellow",
+            "blue",
+            "magenta",
+            "cyan",
+            "gray",
+            "darkgray",
+            "lightred",
+            "lightgreen",
+            "lightyellow",
+            "lightblue",
+            "lightmagenta",
+            "lightcyan",
+            "white",
+        ] {
+            assert!(parse_color(name).is_some(), "{name} must resolve");
+        }
+        // Spelling variants, because a config file is written by hand.
+        assert_eq!(parse_color("BRIGHT-RED"), Some(Color::LightRed));
+        assert_eq!(parse_color("bright_green"), Some(Color::LightGreen));
+        assert_eq!(parse_color("Light Blue"), Some(Color::LightBlue));
+        // The dim/bright distinction survives: these are not the same colour.
+        assert_ne!(parse_color("red"), parse_color("lightred"));
+        assert_eq!(parse_color("white"), Some(Color::White));
+        assert_eq!(parse_color("grey"), Some(Color::Gray));
     }
 
     #[test]

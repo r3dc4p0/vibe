@@ -47,6 +47,27 @@ pub use diff::DiffView;
 pub use files::{Loading, OpenedBuffer, LOADER_DELAY};
 pub use panes::{Pane, MIN_PANE_WIDTH};
 
+/// A file to open at startup, with the position the command line asked for.
+///
+/// `line` and `column` are one-based, as the user typed them; the conversion
+/// happens once, when the cursor is placed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenTarget {
+    pub path: PathBuf,
+    pub line: Option<usize>,
+    pub column: Option<usize>,
+}
+
+impl OpenTarget {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            line: None,
+            column: None,
+        }
+    }
+}
+
 /// Work handed to a background thread.
 pub enum Job {
     /// A file finished loading, with its buffer already built.
@@ -220,25 +241,49 @@ impl App {
         enhanced_keys: bool,
         paths: Vec<PathBuf>,
     ) -> Self {
+        Self::new_with_targets(
+            config,
+            config_path,
+            warnings,
+            enhanced_keys,
+            paths.into_iter().map(OpenTarget::new).collect(),
+        )
+    }
+
+    /// Build the application, opening each target at the requested position.
+    ///
+    /// A position for a large file cannot be applied at once — the document
+    /// does not exist yet — so it is attached to the load request and applied
+    /// when that document arrives (see `pending_open_cursor`).
+    pub fn new_with_targets(
+        config: Config,
+        config_path: PathBuf,
+        warnings: Vec<String>,
+        enhanced_keys: bool,
+        targets: Vec<OpenTarget>,
+    ) -> Self {
         let mut app = Self::base(config, config_path, warnings, enhanced_keys);
 
         app.load_recent();
 
-        if paths.is_empty() {
+        if targets.is_empty() {
             if app.config.editor.restore_session {
                 if !app.restore_session() {
-                    app.buffers.push(Document::untitled());
+                    let doc = app.blank_document();
+                    app.buffers.push(doc);
                 }
             } else {
-                app.buffers.push(Document::untitled());
+                let doc = app.blank_document();
+                app.buffers.push(doc);
             }
         } else {
-            for path in paths {
-                app.open_path(path);
+            for target in targets {
+                app.open_target(target);
             }
         }
         if app.buffers.is_empty() {
-            app.buffers.push(Document::untitled());
+            let doc = app.blank_document();
+            app.buffers.push(doc);
         }
 
         app.ensure_panes();
@@ -269,7 +314,8 @@ impl App {
         app.data_dir = PathBuf::new();
         app.cwd = cwd;
         app.clipboard = Clipboard::internal_only();
-        app.buffers.push(Document::untitled());
+        let doc = app.blank_document();
+        app.buffers.push(doc);
         app.ensure_panes();
         app
     }
@@ -1657,12 +1703,20 @@ impl App {
             Command::ToggleFold => self.toggle_fold(),
             Command::FoldAll => self.fold_all(),
             Command::UnfoldAll => self.unfold_all(),
+            Command::ToggleBookmark => {
+                let line = self
+                    .active_doc()
+                    .map(|d| d.cursor_line_col().0)
+                    .unwrap_or(0);
+                self.toggle_active_bookmark(line);
+            }
             Command::ToggleBookmarkPanel => self.toggle_bookmark_panel(),
             Command::FocusBookmarkPanel => self.focus_bookmark_panel(),
             Command::WordCount => self.word_count(),
             Command::ShowStats => self.show_stats(),
             Command::Help => self.open_help(),
             Command::KeyReport => self.open_key_report(),
+            Command::Messages => self.open_messages(),
             Command::CommandPalette => self.open_palette(ui::PaletteMode::Commands),
         }
     }

@@ -1724,6 +1724,17 @@ impl Document {
         self.history.invalidate_save_point();
     }
 
+    /// Apply the configured undo caps.
+    ///
+    /// The limits live on the document rather than being read from `Config` at
+    /// each push so that a document restored from recovery or built by a worker
+    /// thread still honours them, and so the buffer does not have to reach back
+    /// into the application for a number it needs on every keystroke.
+    pub fn set_history_limits(&mut self, entries: usize, megabytes: usize) {
+        self.history
+            .set_limits(entries.max(1), megabytes.saturating_mul(1024 * 1024).max(1));
+    }
+
     /// Replace the whole content without creating undo history (used by
     /// reload-from-disk).
     pub fn reset_contents(&mut self, text: &str) {
@@ -1731,7 +1742,10 @@ impl Document {
         self.cursor = self.cursor.min(self.storage.len_chars());
         self.anchor = None;
         self.extra.clear();
-        self.history = undo::History::default();
+        // A reload keeps the document's history budget: the limits are a
+        // property of the document, not of the text that happens to be in it.
+        let (entries, bytes) = self.history.limits();
+        self.history = undo::History::new(entries, bytes);
         // The folds described text that no longer exists.
         self.folds.clear();
         self.revision += 1;

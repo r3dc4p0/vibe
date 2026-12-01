@@ -84,16 +84,33 @@ pub fn fit(text: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
     }
-    let count = text.chars().count();
-    if count <= width {
+    // Cells, not characters: a CJK glyph occupies two columns and a combining
+    // mark none, so counting characters overflows the panel by exactly the
+    // amount the text is not ASCII.
+    let total: usize = text.chars().map(cell_width).sum();
+    if total <= width {
         return text.to_string();
     }
     if width == 1 {
         return "…".to_string();
     }
-    let mut out: String = text.chars().take(width - 1).collect();
+    let mut out = String::new();
+    let mut used = 0usize;
+    for ch in text.chars() {
+        let w = cell_width(ch);
+        if used + w > width - 1 {
+            break;
+        }
+        out.push(ch);
+        used += w;
+    }
     out.push('…');
     out
+}
+
+/// Display width of one character, in terminal cells.
+fn cell_width(ch: char) -> usize {
+    unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1)
 }
 
 fn fill(buf: &mut Buffer, area: Rect, style: Style) {
@@ -256,17 +273,68 @@ fn tab_label(doc: &crate::buffer::Document) -> String {
 /// its left, including the first one, so the strip is framed and the active tab
 /// has an edge to carry its accent. A click on a divider selects the tab it
 /// belongs to, which is what a pointer inside the tab's outline should do.
+/// Columns taken by an overflow marker (`…12 `).
+const TAB_OVERFLOW: u16 = 4;
+
+/// Width of every tab, in cells.
+fn tab_widths(app: &App) -> Vec<u16> {
+    app.buffers
+        .iter()
+        .map(|doc| tab_label(doc).chars().map(cell_width).sum::<usize>() as u16 + TAB_GAP)
+        .collect()
+}
+
+/// The run of tabs that fits, chosen so the active tab is on screen.
+///
+/// Without this the strip simply stopped when it ran out of columns, so opening
+/// enough files pushed the active tab off the end: the user could see eleven
+/// tabs and not which one they were editing. The window ends at the active tab
+/// and then fills forward, which keeps the active tab adjacent to the "+N"
+/// marker that says how many follow it.
+fn tab_window(app: &App, avail: u16) -> (usize, usize) {
+    let widths = tab_widths(app);
+    if widths.is_empty() {
+        return (0, 0);
+    }
+    if widths.iter().sum::<u16>() <= avail {
+        return (0, widths.len());
+    }
+    let active = app.active().min(widths.len() - 1);
+    let (mut start, mut used) = (active, widths[active]);
+    while start > 0 && used.saturating_add(widths[start - 1]) <= avail {
+        start -= 1;
+        used += widths[start];
+    }
+    let mut end = active + 1;
+    while end < widths.len() && used.saturating_add(widths[end]) <= avail {
+        used += widths[end];
+        end += 1;
+    }
+    (start, end)
+}
+
 pub fn tab_spans(app: &App, area: Rect) -> Vec<TabSpan> {
-    let right = area.x + area.width;
-    let mut x = area.x;
-    let mut spans = Vec::new();
-    for (buffer, doc) in app.buffers.iter().enumerate() {
-        let width = tab_label(doc).chars().count() as u16 + TAB_GAP;
-        if x + width > right {
-            break;
+    let (mut start, mut end) = tab_window(app, area.width);
+    let mut lead = if start > 0 { TAB_OVERFLOW } else { 0 };
+    if lead > 0 {
+        let (s, e) = tab_window(app, area.width.saturating_sub(lead));
+        start = s;
+        end = e;
+        if start == 0 {
+            // The marker is no longer needed, so give its columns back.
+            lead = 0;
         }
-        spans.push(TabSpan { x, width, buffer });
-        x += width;
+    }
+    let widths = tab_widths(app);
+    let mut x = area.x + lead;
+    let mut spans = Vec::with_capacity(end.saturating_sub(start));
+    for (buffer, width) in widths.iter().enumerate().take(end).skip(start) {
+        spans.push(TabSpan {
+            x,
+            width: *width,
+            buffer,
+        });
+        x += *width;
     }
     spans
 }
@@ -290,6 +358,18 @@ pub fn draw_tabs(buf: &mut Buffer, area: Rect, app: &App) {
     );
 
     let spans = tab_spans(app, area);
+    let first = spans.first().map(|s| s.buffer).unwrap_or(0);
+    let last = spans.last().map(|s| s.buffer + 1).unwrap_or(0);
+    if first > 0 {
+        // Tabs scrolled off the left. Say how many rather than starting the
+        // strip with a tab that looks like the first one.
+        buf.set_string(
+            area.x,
+            area.y,
+            format!("…{first} "),
+            Style::default().fg(theme.dim).bg(theme.tab_inactive_bg),
+        );
+    }
     let mut x = area.x;
     for span in &spans {
         let active = span.buffer == app.active();
@@ -316,7 +396,7 @@ pub fn draw_tabs(buf: &mut Buffer, area: Rect, app: &App) {
         x = span.x + span.width;
     }
 
-    let hidden = app.buffers.len() - spans.len();
+    let hidden = app.buffers.len().saturating_sub(last);
     if hidden > 0 && x + 4 <= area.x + area.width {
         buf.set_string(
             x,
@@ -874,7 +954,7 @@ fn paint_hint(buf: &mut Buffer, x: u16, paint: &HintPaint<'_>, hint: &Hint, hove
 
 /// Transient notifications, stacked above the hints bar.
 pub fn draw_messages(buf: &mut Buffer, area: Rect, app: &App) {
-    let messages = app.ui.visible_messages();
+    let messages = app.ui.visible_messages(app.config.ui.message_timeout_ms);
     if messages.is_empty() || area.height == 0 {
         return;
     }
@@ -924,6 +1004,7 @@ pub enum OverlayKind {
     Confirm,
     Help,
     KeyReport,
+    Messages,
 }
 
 /// Draw a bordered panel and return its inner area.

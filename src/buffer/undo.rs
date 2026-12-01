@@ -153,8 +153,24 @@ impl History {
         }
     }
 
+    /// Change the caps, trimming anything that no longer fits.
+    ///
+    /// Called when the editor learns the configured limits. Trimming here
+    /// rather than at the next push means a lowered cap takes effect
+    /// immediately instead of after the user happens to edit again.
+    pub fn set_limits(&mut self, limit_entries: usize, limit_bytes: usize) {
+        self.limit_entries = limit_entries.max(1);
+        self.limit_bytes = limit_bytes.max(1);
+        self.trim();
+    }
+
     pub fn can_undo(&self) -> bool {
         self.index > 0
+    }
+
+    /// The current caps, so a rebuilt history keeps the same budget.
+    pub fn limits(&self) -> (usize, usize) {
+        (self.limit_entries, self.limit_bytes)
     }
 
     pub fn can_redo(&self) -> bool {

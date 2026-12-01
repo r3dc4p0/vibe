@@ -85,17 +85,27 @@ impl App {
             // With sections on screen the category is already said above the
             // row, so an unbound command has nothing to add there — only the
             // flat, filtered list needs it to keep the groups visible.
-            let detail = if !keys.is_empty() {
+            let mut detail = if !keys.is_empty() {
                 keys
             } else if query.trim().is_empty() {
                 String::new()
             } else {
                 cmd.category().label().to_string()
             };
+            let blocked = cmd.blocked_reason(self.diff.is_some(), self.active_doc().is_some());
+            let action = match blocked {
+                Some(reason) => {
+                    // The reason replaces the shortcut: it is the thing the
+                    // user needs to read before pressing Enter.
+                    detail = reason.to_string();
+                    PaletteAction::Blocked(reason.to_string())
+                }
+                None => PaletteAction::Run(cmd),
+            };
             scored.push((
                 m.score,
                 cmd.category(),
-                PaletteItem::entry(cmd.title(), detail, m.positions, PaletteAction::Run(cmd)),
+                PaletteItem::entry(cmd.title(), detail, m.positions, action),
             ));
         }
         // Score first, then category. `Command::ALL` is declaration order, and
@@ -297,6 +307,14 @@ impl App {
             note: String::new(),
             lines,
         });
+    }
+
+    /// Open the message centre.
+    ///
+    /// The same list the toast stack reads, with the persistent entries that
+    /// have scrolled out of it.
+    pub fn open_messages(&mut self) {
+        self.ui.overlay = Overlay::Messages(crate::ui::MessageLogState { scroll: 0 });
     }
 
     pub fn goto_prompt(&mut self) {
@@ -829,6 +847,32 @@ impl App {
                 }
                 _ => self.ui.overlay = Overlay::Help(h),
             },
+            // The message centre is a read-only list, except for the one action
+            // that makes it useful the second time: forget what is stale.
+            Overlay::Messages(mut m) => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => {}
+                KeyCode::Down => {
+                    m.scroll = m.scroll.saturating_add(1);
+                    self.ui.overlay = Overlay::Messages(m);
+                }
+                KeyCode::Up => {
+                    m.scroll = m.scroll.saturating_sub(1);
+                    self.ui.overlay = Overlay::Messages(m);
+                }
+                KeyCode::PageDown | KeyCode::End => {
+                    m.scroll = self.ui.messages.len();
+                    self.ui.overlay = Overlay::Messages(m);
+                }
+                KeyCode::PageUp | KeyCode::Home => {
+                    m.scroll = 0;
+                    self.ui.overlay = Overlay::Messages(m);
+                }
+                KeyCode::Char('c') => {
+                    self.ui.clear_messages();
+                    self.ui.overlay = Overlay::Messages(m);
+                }
+                _ => self.ui.overlay = Overlay::Messages(m),
+            },
         }
     }
 
@@ -849,6 +893,7 @@ impl App {
                     self.compare_with_path(path);
                 }
             }
+            PaletteAction::Blocked(reason) => self.warn(reason),
         }
     }
 
