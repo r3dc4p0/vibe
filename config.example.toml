@@ -108,6 +108,9 @@ watch_external_changes = true
 # Keep a copy of the unsaved buffers under the data directory, so a crash or a
 # killed terminal cannot lose them. A clean exit throws the copy away.
 recover_unsaved = true
+# Show what was recovered — file, age, size — and restore only what you choose.
+# Off by default: silently restoring your work is the behaviour people rely on.
+recover_prompt = false
 # How many entries to remember for Ctrl+P / the open prompt.
 recent_files = 20
 # How many files the Quick Open walk may index. This is a latency budget for

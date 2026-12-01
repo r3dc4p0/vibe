@@ -215,6 +215,13 @@ pub struct FileSettings {
     pub watch_external_changes: bool,
     /// Keep a copy of the unsaved buffers, so a crash cannot lose them.
     pub recover_unsaved: bool,
+    /// Show what was recovered and let the user choose, instead of adopting
+    /// everything at startup.
+    ///
+    /// Off by default: an editor that silently restores your work is the
+    /// behaviour people rely on. On, a crash produces a list — file, age, size —
+    /// and nothing is restored until it is chosen.
+    pub recover_prompt: bool,
     /// Number of recent files to remember.
     pub recent_files: usize,
     /// Maximum number of files the finder indexes.
@@ -237,6 +244,7 @@ impl Default for FileSettings {
             warn_external_change: true,
             watch_external_changes: true,
             recover_unsaved: true,
+            recover_prompt: false,
             recent_files: 20,
             find_files: 50_000,
             find_root: None,

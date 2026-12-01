@@ -1016,6 +1016,7 @@ pub enum OverlayKind {
     Help,
     KeyReport,
     Messages,
+    Recovery,
 }
 
 /// Draw a bordered panel and return its inner area.

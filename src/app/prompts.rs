@@ -847,6 +847,42 @@ impl App {
                 }
                 _ => self.ui.overlay = Overlay::Help(h),
             },
+            // The recovery centre: choose what to restore. Nothing here deletes.
+            Overlay::Recovery(mut state) => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => {
+                    self.postpone_recovery();
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    if !state.entries.is_empty() {
+                        state.selected = (state.selected + 1).min(state.entries.len() - 1);
+                    }
+                    self.ui.overlay = Overlay::Recovery(state);
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    state.selected = state.selected.saturating_sub(1);
+                    self.ui.overlay = Overlay::Recovery(state);
+                }
+                KeyCode::Char(' ') => {
+                    if let Some(entry) = state.entries.get_mut(state.selected) {
+                        entry.marked = !entry.marked;
+                    }
+                    self.ui.overlay = Overlay::Recovery(state);
+                }
+                KeyCode::Char('a') => {
+                    let all_marked = state.entries.iter().all(|e| e.marked);
+                    for entry in &mut state.entries {
+                        entry.marked = !all_marked;
+                    }
+                    self.ui.overlay = Overlay::Recovery(state);
+                }
+                KeyCode::Enter => {
+                    let chosen: std::collections::BTreeSet<(usize, usize)> =
+                        state.chosen().into_iter().collect();
+                    self.ui.overlay = Overlay::None;
+                    self.restore_recovery(&chosen);
+                }
+                _ => self.ui.overlay = Overlay::Recovery(state),
+            },
             // The message centre is a read-only list, except for the one action
             // that makes it useful the second time: forget what is stale.
             Overlay::Messages(mut m) => match key.code {

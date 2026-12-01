@@ -167,6 +167,8 @@ pub struct App {
     save_request: u64,
     /// Test-only gate for the next large save.
     pub(crate) save_gate: Option<Arc<files::SaveGate>>,
+    /// Orphan recovery sessions waiting for the user to choose.
+    pub(crate) recovery_orphans: Vec<crate::recovery::v2::OrphanSession>,
     /// Buffers saved so far by a Save All that is still running.
     ///
     /// A Save All can now span several worker writes, so its progress cannot
@@ -394,6 +396,7 @@ impl App {
             save_request: 0,
             save_gate: None,
             save_all_saved: 0,
+            recovery_orphans: Vec::new(),
             async_save_threshold: files::ASYNC_SAVE_THRESHOLD,
             loading: None,
             file_index: None,
@@ -1764,6 +1767,7 @@ impl App {
             Command::Help => self.open_help(),
             Command::KeyReport => self.open_key_report(),
             Command::Messages => self.open_messages(),
+            Command::Recovery => self.open_recovery_panel(),
             Command::CommandPalette => self.open_palette(ui::PaletteMode::Commands),
         }
     }

@@ -127,6 +127,7 @@ pub enum Command {
     Help,
     KeyReport,
     Messages,
+    Recovery,
     CommandPalette,
 }
 
@@ -152,6 +153,7 @@ impl Command {
                 | Command::Help
                 | Command::KeyReport
                 | Command::Messages
+                | Command::Recovery
                 | Command::CommandPalette
         )
     }
@@ -245,6 +247,7 @@ impl Command {
         Command::Help,
         Command::KeyReport,
         Command::Messages,
+        Command::Recovery,
         Command::CommandPalette,
     ];
 
@@ -323,6 +326,7 @@ impl Command {
             Command::Help => "help.show",
             Command::KeyReport => "help.keyReport",
             Command::Messages => "help.messages",
+            Command::Recovery => "help.recovery",
             Command::CommandPalette => "help.commandPalette",
         }
     }
@@ -402,6 +406,7 @@ impl Command {
             Command::Help => "Keyboard Shortcuts",
             Command::KeyReport => "Which Keys Reach Vibe",
             Command::Messages => "Show Messages",
+            Command::Recovery => "Recover Unsaved Work…",
             Command::CommandPalette => "Command Palette…",
         }
     }
@@ -481,7 +486,11 @@ impl Command {
             | Command::DiffNextChange
             | Command::DiffPrevChange
             | Command::ShowStats => Category::View,
-            Command::Help | Command::KeyReport | Command::Messages | Command::CommandPalette => {
+            Command::Help
+            | Command::KeyReport
+            | Command::Messages
+            | Command::Recovery
+            | Command::CommandPalette => {
                 Category::Help
             }
         }
@@ -522,6 +531,7 @@ impl Command {
             // something in some terminal. The palette reaches it, and F1 lists
             // it, which is what the plan asks for.
             Command::Messages => &[],
+            Command::Recovery => &[],
             Command::Quit => &["ctrl+q"],
             Command::QuitAll => &["ctrl+shift+q"],
             Command::FindNext => &["f3"],
@@ -617,6 +627,7 @@ impl Command {
                 | Command::Help
                 | Command::KeyReport
                 | Command::Messages
+                | Command::Recovery
                 | Command::SplitPane
                 | Command::ClosePane
                 | Command::ToggleTheme
@@ -656,7 +667,7 @@ mod tests {
     fn all_variants_are_listed() {
         // Guards against forgetting to add a new variant to `ALL`, which would
         // make it invisible to the palette and the keymap builder.
-        assert_eq!(Command::ALL.len(), 73);
+        assert_eq!(Command::ALL.len(), 74);
     }
 
     #[test]

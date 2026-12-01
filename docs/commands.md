@@ -6,7 +6,7 @@ A command you never bind is still reachable: open the palette and type its name.
 A command whose chord the terminal keeps is reachable with `Ctrl+K` and the key
 it already had — see [the key bindings](keybindings.md#when-a-key-does-nothing-ctrlk).
 
-This page lists all 73 commands in the editor, grouped the way the palette
+This page lists all 74 commands in the editor, grouped the way the palette
 groups them, with the keys each one has by default.
 
 ```sh
@@ -24,7 +24,7 @@ before concluding that a key does nothing.
 | [Navigation](#navigation) | 3 |
 | [Search](#search) | 7 |
 | [View and appearance](#view-and-appearance) | 25 |
-| [Help](#help) | 4 |
+| [Help](#help) | 5 |
 
 ## Files
 
@@ -139,6 +139,7 @@ Generated from the live keymap, so they are never stale.
 | Keyboard Shortcuts | `help.show` | `F1` |
 | Which Keys Reach Vibe | `help.keyReport` | `F2` |
 | Show Messages | `help.messages` | — |
+| Recover Unsaved Work… | `help.recovery` | — |
 | Command Palette… | `help.commandPalette` | `Ctrl+Shift+P` |
 
 ## Commands with no default binding

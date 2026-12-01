@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use tracing::{debug, warn as log_warn};
 
@@ -31,6 +31,7 @@ use crate::buffer::{Document, Snapshot};
 use crate::filesystem::{self, Encoding, Eol};
 use crate::indent;
 use crate::recovery::v2::{self, BufferId, ConsumeOutcome, Record, Root, Session};
+use crate::ui::Overlay;
 
 /// How long the editor waits after a change before queueing a snapshot.
 const SNAPSHOT_DELAY: Duration = Duration::from_millis(1_500);
@@ -757,16 +758,127 @@ impl App {
         // Newest first: when two sessions hold the same path, the latest text
         // is presented and the older one is left intact with a warning.
         sessions.sort_by_key(|session| std::cmp::Reverse(session.manifest.created));
+
+        // The recovery centre: when the user asked to be shown what was found,
+        // nothing is adopted until they choose. Otherwise the behaviour is the
+        // automatic one this editor has always had.
+        if self.config.files.recover_prompt
+            && sessions.iter().any(|s| s.records.iter().any(|r| r.dirty))
+        {
+            self.open_recovery_centre(sessions);
+            return;
+        }
+
+        self.adopt_recovery(sessions, None);
+    }
+
+    /// Show what a crash left behind instead of adopting it.
+    fn open_recovery_centre(&mut self, sessions: Vec<v2::OrphanSession>) {
+        let now = SystemTime::now();
+        let mut entries = Vec::new();
+        for (session_index, session) in sessions.iter().enumerate() {
+            let age = now
+                .duration_since(session.manifest.created)
+                .unwrap_or_default();
+            for (record_index, record) in session.records.iter().enumerate() {
+                if !record.dirty {
+                    continue;
+                }
+                let preview = record
+                    .text
+                    .lines()
+                    .find(|line| !line.trim().is_empty())
+                    .map(|line| line.trim().chars().take(60).collect::<String>())
+                    .unwrap_or_default();
+                entries.push(crate::ui::RecoveryEntry {
+                    session: session_index,
+                    record: record_index,
+                    path: record.path.clone(),
+                    age,
+                    bytes: record.text.len(),
+                    marked: false,
+                    preview,
+                });
+            }
+        }
+        if entries.is_empty() {
+            return;
+        }
+        self.recovery_orphans = sessions;
+        self.ui.overlay = Overlay::Recovery(crate::ui::RecoveryState {
+            entries,
+            selected: 0,
+            scroll: 0,
+        });
+    }
+
+    /// Open the recovery centre from the palette.
+    ///
+    /// Only meaningful while startup discoveries are still waiting: once they
+    /// are restored or postponed, there is nothing left to choose.
+    pub(crate) fn open_recovery_panel(&mut self) {
+        if self.recovery_orphans.is_empty() {
+            self.info("No recovered work is waiting");
+            return;
+        }
+        let sessions = std::mem::take(&mut self.recovery_orphans);
+        self.open_recovery_centre(sessions);
+    }
+
+    /// Restore the marked records, leaving everything else on disk.
+    pub(crate) fn restore_recovery(&mut self, chosen: &std::collections::BTreeSet<(usize, usize)>) {
+        let sessions = std::mem::take(&mut self.recovery_orphans);
+        if sessions.is_empty() || chosen.is_empty() {
+            return;
+        }
+        self.adopt_recovery(sessions, Some(chosen));
+    }
+
+    /// Leave the recovery centre without restoring anything.
+    ///
+    /// The sessions stay where they are and are offered again next start. This
+    /// is the only exit from the panel, which is deliberate: there is no key
+    /// here that deletes somebody's unsaved work.
+    pub(crate) fn postpone_recovery(&mut self) {
+        let pending = std::mem::take(&mut self.recovery_orphans);
+        self.ui.overlay = Overlay::None;
+        if !pending.is_empty() {
+            self.info(format!(
+                "{} recovered buffer(s) left for next start",
+                pending.iter().map(|s| s.records.len()).sum::<usize>()
+            ));
+        }
+    }
+
+    /// Adopt recovered records, optionally only the ones the user marked.
+    ///
+    /// `selected` is a set of `(session index, record index)` into `sessions`.
+    /// A session with nothing selected is left on disk untouched, so a postponed
+    /// decision survives to the next start.
+    fn adopt_recovery(
+        &mut self,
+        sessions: Vec<v2::OrphanSession>,
+        selected: Option<&std::collections::BTreeSet<(usize, usize)>>,
+    ) {
         let mut recovered = 0usize;
         let mut conflicts = 0usize;
         let mut first: Option<usize> = None;
         let mut adopted: HashMap<PathBuf, usize> = HashMap::new();
 
-        for orphan in sessions {
+        let Some(root) = self.recovery.root.clone() else {
+            return;
+        };
+        for (session_index, orphan) in sessions.into_iter().enumerate() {
             let mut leave_orphan = false;
             let mut adopted_any = false;
-            for record in orphan.records {
+            let mut chosen_here = false;
+            for (record_index, record) in orphan.records.into_iter().enumerate() {
                 if !record.dirty {
+                    continue;
+                }
+                if selected.is_some_and(|set| !set.contains(&(session_index, record_index))) {
+                    // Not chosen: leave the session on disk. It is not consumed
+                    // below because `adopted_any` stays false for it.
                     continue;
                 }
                 if let Some(path) = record.path.clone() {
@@ -789,6 +901,7 @@ impl App {
                     }
                 }
 
+                chosen_here = true;
                 let (idx, changed) = self.apply_recovered(record);
                 match self.publish_adopted(idx) {
                     Ok(Some(path)) => {
@@ -813,6 +926,12 @@ impl App {
             }
 
             if leave_orphan {
+                continue;
+            }
+            // A session the user did not choose is not ours to consume: it has
+            // to survive to the next start, which is the whole point of
+            // postponing. An empty session is still cleaned up, as before.
+            if selected.is_some() && !chosen_here {
                 continue;
             }
             match root.consume_orphan(&orphan.id, orphan.manifest.created) {

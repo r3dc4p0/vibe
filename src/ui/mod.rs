@@ -380,6 +380,58 @@ pub struct HelpState {
     pub scroll: usize,
 }
 
+/// One recoverable buffer, as the recovery centre lists it.
+#[derive(Debug, Clone)]
+pub struct RecoveryEntry {
+    /// Indices into the orphan sessions the centre was opened with.
+    pub session: usize,
+    pub record: usize,
+    pub path: Option<std::path::PathBuf>,
+    /// How long ago the session was created.
+    pub age: std::time::Duration,
+    pub bytes: usize,
+    pub marked: bool,
+    /// First non-blank line, for recognising the file without opening it.
+    pub preview: String,
+}
+
+impl RecoveryEntry {
+    /// The name to show: the file, or the fact that it never had one.
+    pub fn label(&self) -> String {
+        match &self.path {
+            Some(path) => path.display().to_string(),
+            None => "(untitled)".to_string(),
+        }
+    }
+}
+
+/// Recovery centre state.
+#[derive(Debug, Clone, Default)]
+pub struct RecoveryState {
+    pub entries: Vec<RecoveryEntry>,
+    pub selected: usize,
+    pub scroll: usize,
+}
+
+impl RecoveryState {
+    /// The records to restore: everything marked, or the row under the cursor.
+    pub fn chosen(&self) -> Vec<(usize, usize)> {
+        let marked: Vec<(usize, usize)> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.marked)
+            .map(|entry| (entry.session, entry.record))
+            .collect();
+        if !marked.is_empty() {
+            return marked;
+        }
+        self.entries
+            .get(self.selected)
+            .map(|entry| vec![(entry.session, entry.record)])
+            .unwrap_or_default()
+    }
+}
+
 /// Message centre scroll state.
 #[derive(Debug, Clone, Default)]
 pub struct MessageLogState {
@@ -422,6 +474,8 @@ pub enum Overlay {
     KeyReport(KeyReportState),
     /// Recent messages, including the ones that have left the toast stack.
     Messages(MessageLogState),
+    /// Unsaved work found at startup, waiting to be chosen.
+    Recovery(RecoveryState),
 }
 
 impl Overlay {
@@ -439,6 +493,7 @@ impl Overlay {
             Overlay::Help(_) => OverlayKind::Help,
             Overlay::KeyReport(_) => OverlayKind::KeyReport,
             Overlay::Messages(_) => OverlayKind::Messages,
+            Overlay::Recovery(_) => OverlayKind::Recovery,
         }
     }
 

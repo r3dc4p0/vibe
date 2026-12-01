@@ -420,6 +420,7 @@ ensure_final_newline = false
 warn_external_change = true
 watch_external_changes = true
 recover_unsaved = true
+recover_prompt = false       # true: list what was recovered and choose
 recent_files = 20
 find_files = 50000           # Quick Open indexing budget
 # find_root = "."
@@ -502,6 +503,16 @@ comment = "lightblue"</code></pre>
       <li>Snapshots belonging to a live instance are never consumed.</li>
       <li>A snapshot from an unknown or newer schema version is set aside and reported, not deleted.</li>
     </ul>
+    <p>
+      Set <code>[files] recover_prompt = true</code> and a crash produces a list
+      instead of a pile of restored tabs: each recovered buffer is shown with its
+      file, how long ago the session ended, its size and its first line, and
+      nothing is restored until you choose. <kbd>Space</kbd> marks, <kbd>a</kbd>
+      marks everything, <kbd>Enter</kbd> restores what is marked (or the row under
+      the cursor) and <kbd>Esc</kbd> leaves everything on disk for next time.
+      The panel has no delete key, deliberately: one keystroke in a list of
+      somebody's unsaved work should not be able to erase it.
+    </p>
     <div class="note">
       <strong>What is guaranteed, precisely:</strong> a save either replaces the
       file completely or leaves it as it was; a crash cannot corrupt a file being

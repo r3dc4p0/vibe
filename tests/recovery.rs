@@ -16,6 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use common::*;
+use crossterm::event::KeyCode;
 use vibe::config::Config;
 use vibe::filesystem::{self, Encoding, Eol};
 use vibe::recovery::v2::{self, BufferId, Root, SessionId};
@@ -813,4 +814,150 @@ fn an_actual_child_crash_is_excluded_while_live_and_recovered_afterward() {
         .buffers
         .iter()
         .any(|doc| doc.path().is_none() && doc.line_text(0) == "child unsaved"));
+}
+
+// --------------------------------------------------------- the recovery centre
+
+/// An app that asks before restoring, instead of adopting everything.
+fn app_in_prompting(dir: &Path, data: &Path) -> vibe::app::App {
+    let mut config = Config::default();
+    config.files.recover_prompt = true;
+    let mut app = vibe::app::App::headless(dir.to_path_buf(), config);
+    app.persist = true;
+    app.data_dir = data.to_path_buf();
+    app.recover_unsaved();
+    app
+}
+
+#[test]
+fn the_recovery_centre_lists_before_restoring_anything() {
+    let scratch = Scratch::new();
+    let data = scratch.path().join("data");
+    let path = scratch.file("notes.txt", "one\n");
+    make_orphan(
+        &data,
+        record_for(
+            1,
+            Some(&path),
+            "changed one\n",
+            Encoding::Utf8,
+            Eol::Lf,
+            false,
+        ),
+    );
+
+    let mut app = app_in_prompting(scratch.path(), &data);
+
+    let Overlay::Recovery(state) = &app.ui.overlay else {
+        panic!("the centre is open, not a silent adoption");
+    };
+    assert_eq!(state.entries.len(), 1, "one dirty record is listed");
+    assert_eq!(state.entries[0].path.as_deref(), Some(path.as_path()));
+    assert_eq!(state.entries[0].preview, "changed one");
+    assert!(
+        !app.buffers
+            .iter()
+            .any(|doc| doc.path() == Some(path.as_path())),
+        "nothing has been restored yet"
+    );
+
+    // Enter takes the row under the cursor.
+    plain(&mut app, KeyCode::Enter);
+    assert!(matches!(app.ui.overlay, Overlay::None));
+    assert!(
+        app.buffers
+            .iter()
+            .any(|doc| doc.path() == Some(path.as_path()) && doc.text() == "changed one\n"),
+        "the chosen record is now a buffer"
+    );
+}
+
+#[test]
+fn postponing_keeps_the_session_on_disk() {
+    let scratch = Scratch::new();
+    let data = scratch.path().join("data");
+    let path = scratch.file("notes.txt", "one\n");
+    make_orphan(
+        &data,
+        record_for(
+            1,
+            Some(&path),
+            "changed one\n",
+            Encoding::Utf8,
+            Eol::Lf,
+            false,
+        ),
+    );
+
+    let mut app = app_in_prompting(scratch.path(), &data);
+    plain(&mut app, KeyCode::Esc);
+
+    assert!(matches!(app.ui.overlay, Overlay::None));
+    assert!(
+        !app.buffers
+            .iter()
+            .any(|doc| doc.path() == Some(path.as_path())),
+        "postponing restores nothing"
+    );
+    assert_eq!(
+        discovered_sessions(&data).len(),
+        1,
+        "and the record is still there for next start"
+    );
+}
+
+#[test]
+fn only_the_marked_records_are_restored() {
+    let scratch = Scratch::new();
+    let data = scratch.path().join("data");
+    let first = scratch.file("first.txt", "one\n");
+    let second = scratch.file("second.txt", "two\n");
+    make_orphan(
+        &data,
+        record_for(
+            1,
+            Some(&first),
+            "first changed\n",
+            Encoding::Utf8,
+            Eol::Lf,
+            false,
+        ),
+    );
+    make_orphan(
+        &data,
+        record_for(
+            2,
+            Some(&second),
+            "second changed\n",
+            Encoding::Utf8,
+            Eol::Lf,
+            false,
+        ),
+    );
+
+    let mut app = app_in_prompting(scratch.path(), &data);
+    let Overlay::Recovery(state) = &app.ui.overlay else {
+        panic!("the centre is open");
+    };
+    assert_eq!(state.entries.len(), 2);
+
+    // Mark the row under the cursor, then restore only that.
+    plain(&mut app, KeyCode::Char(' '));
+    plain(&mut app, KeyCode::Enter);
+
+    let restored: Vec<String> = app
+        .buffers
+        .iter()
+        .filter_map(|doc| doc.path().map(|p| p.display().to_string()))
+        .collect();
+    assert_eq!(
+        restored.len(),
+        1,
+        "one of the two was restored: {restored:?}"
+    );
+    assert_eq!(
+        discovered_sessions(&data).len(),
+        1,
+        "the unmarked session is left alone"
+    );
 }

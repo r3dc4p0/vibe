@@ -88,6 +88,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<(u16, u16)> {
             let r = draw_messages(buf, area, &theme, deco, &mut m, &app.ui.messages);
             (r, Overlay::Messages(m))
         }
+        Overlay::Recovery(mut state) => {
+            let r = draw_recovery(buf, area, &theme, deco, &mut state);
+            (r, Overlay::Recovery(state))
+        }
     };
 
     app.ui.overlay = restored;
@@ -633,6 +637,107 @@ fn draw_messages(
         );
     }
     None
+}
+
+/// The recovery centre: what a crash left behind, before it is restored.
+///
+/// Nothing here is destructive. A row that is not chosen stays on disk and is
+/// offered again next time, which is why there is no delete key: one keystroke
+/// in a list of somebody's unsaved work should not be able to erase it.
+fn draw_recovery(
+    buf: &mut Buffer,
+    area: Rect,
+    theme: &Theme,
+    deco: Deco,
+    state: &mut super::RecoveryState,
+) -> Option<(u16, u16)> {
+    let rect = centered(area, 84, 70);
+    let title = format!(
+        "Recover Unsaved Work — {} found, Enter restores, Esc later",
+        state.entries.len()
+    );
+    let inner = panel(buf, rect, &title, theme, deco);
+    if inner.height == 0 || inner.width == 0 {
+        return None;
+    }
+    let rows = inner.height as usize;
+    let max_scroll = state.entries.len().saturating_sub(rows);
+    if state.selected >= state.entries.len() {
+        state.selected = state.entries.len().saturating_sub(1);
+    }
+    if state.selected < state.scroll {
+        state.scroll = state.selected;
+    } else if state.selected >= state.scroll + rows {
+        state.scroll = state.selected + 1 - rows;
+    }
+    state.scroll = state.scroll.min(max_scroll);
+
+    for row in 0..inner.height {
+        let idx = state.scroll + row as usize;
+        let Some(entry) = state.entries.get(idx) else {
+            break;
+        };
+        let selected = idx == state.selected;
+        let bg = if selected {
+            theme.overlay_sel_bg
+        } else {
+            theme.overlay_bg
+        };
+        let fg = if selected {
+            theme.overlay_sel_fg
+        } else {
+            theme.fg
+        };
+        let marker = if entry.marked { "[x]" } else { "[ ]" };
+        let age = human_age(entry.age);
+        let head = format!(" {marker} {:>8} {:>9} ", age, human_size(entry.bytes));
+        let room = (inner.width as usize).saturating_sub(head.chars().count() + 2);
+        let tail = format!("{}  {}", fit(&entry.label(), room), entry.preview);
+        buf.set_string(
+            inner.x,
+            inner.y + row,
+            &head,
+            Style::default()
+                .fg(if entry.marked {
+                    theme.success
+                } else {
+                    theme.dim
+                })
+                .bg(bg),
+        );
+        let tail_style = Style::default().fg(fg).bg(bg);
+        buf.set_string(
+            inner.x + head.len() as u16,
+            inner.y + row,
+            &tail,
+            tail_style,
+        );
+    }
+    None
+}
+
+/// "3m", "2h", "4d" — enough to tell one crash from another.
+fn human_age(age: std::time::Duration) -> String {
+    let secs = age.as_secs();
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3_600 {
+        format!("{}m", secs / 60)
+    } else if secs < 86_400 {
+        format!("{}h", secs / 3_600)
+    } else {
+        format!("{}d", secs / 86_400)
+    }
+}
+
+fn human_size(bytes: usize) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KiB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+    }
 }
 
 /// The key report: the list, a rule, and the key that last arrived.

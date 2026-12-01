@@ -62,6 +62,17 @@ runs, unchanged from the figure in the README.
 - Quick Open reports that it is indexing, honours `files.find_root` and
   `files.find_files`, and ranks without cloning and sorting the whole index.
 
+### Choose what a crash gives back
+
+- `[files] recover_prompt = true` turns recovery into a choice: after a crash the
+  editor lists each recovered buffer with its file, age, size and first line,
+  and restores only what you mark. Space marks, `a` marks everything, Enter
+  restores, Esc leaves everything on disk for the next start.
+- The panel cannot delete. A record that is not restored stays where it is, which
+  is the only safe default for a list of unsaved work.
+- The automatic behaviour is unchanged when the setting is off, which is the
+  default: recovering without asking is what people rely on after a crash.
+
 ### `--diff` on the command line
 
 - `vibe --diff a.rs b.rs` opens the first file and starts the read-only
