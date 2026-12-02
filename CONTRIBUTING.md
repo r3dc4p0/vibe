@@ -23,15 +23,19 @@ Thanks for taking the time to contribute. This document is short on purpose.
    wrong, `#[allow(...)]` it at the narrowest possible scope with a comment
    explaining why.
 
-4. **No `unsafe` without a written justification.** The crate currently contains
-   none; keep it that way unless there is no alternative.
+4. **No `unsafe` without a written justification.** Keep unsafe narrowly scoped
+   and platform-specific, with a `SAFETY` comment and no global mutable state.
+   The crate has the existing async-signal-safe terminal handler and one 1.4c
+   addition: macOS ACL copying through `rustix::fs::fcopyfile` with a manually
+   paired `copyfile_state_alloc`/`copyfile_state_free` and `SAFETY` comments.
+   Any further unsafe needs the same level of justification and tests.
 
 ## Workflow
 
 ```sh
 git clone <repo> && cd vibe
 cargo build
-cargo run -- examples/hello.txt
+cargo run -- README.md          # any file you have; there is no bundled sample
 ```
 
 The debug build is fast enough to develop against. Use `cargo run -- -v` to get
@@ -64,6 +68,10 @@ where a test belongs:
 - `tests/editing_core.rs` / `tests/workflow.rs` for user-visible behaviour,
 - `tests/ui_render.rs` for anything painted on screen,
 - `tests/property.rs` for invariants that must hold for all inputs,
+- `tests/phase4.rs` / `tests/cli.rs` for configuration diagnostics and the
+  command-line grammar,
+- `tests/docs.rs` for the documentation claims that can be checked (versions,
+  command table, anchors, links),
 - `benches/core_bench.rs` for the hot path.
 
 Integration tests must use `App::headless` so they never read or write the real

@@ -18,7 +18,7 @@ mod prompts;
 mod recovery;
 mod watch;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
@@ -44,16 +44,45 @@ use crate::theme::Theme;
 use crate::ui::{self, Confirm, ConfirmAction, Level, Message, Overlay, PathPrompt, UiState};
 
 pub use diff::DiffView;
-pub use files::{Loading, OpenedBuffer, LOADER_DELAY};
+pub use files::{walk_files, Loading, OpenedBuffer, SaveGate, LOADER_DELAY};
 pub use panes::{Pane, MIN_PANE_WIDTH};
+
+/// A file to open at startup, with the position the command line asked for.
+///
+/// `line` and `column` are one-based, as the user typed them; the conversion
+/// happens once, when the cursor is placed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenTarget {
+    pub path: PathBuf,
+    pub line: Option<usize>,
+    pub column: Option<usize>,
+}
+
+impl OpenTarget {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            line: None,
+            column: None,
+        }
+    }
+}
 
 /// Work handed to a background thread.
 pub enum Job {
     /// A file finished loading, with its buffer already built.
     Opened {
-        generation: u64,
+        request: u64,
         path: PathBuf,
         result: Box<Result<OpenedBuffer, crate::Error>>,
+    },
+    /// A save that ran on a worker thread finished.
+    ///
+    /// The result is matched against the one in-flight save by request id, so a
+    /// late result from a superseded save cannot mark a buffer clean.
+    Saved {
+        request: u64,
+        result: Box<Result<crate::filesystem::SaveOutcome, crate::Error>>,
     },
     /// The file finder index finished building.
     Index(Vec<String>),
@@ -62,6 +91,8 @@ pub enum Job {
         ticket: crate::search::Ticket,
         result: Result<crate::search::Scan, crate::Error>,
     },
+    /// A recovery worker failure that the UI must surface.
+    Recovery(recovery::RecoveryEvent),
 }
 
 /// Cached bracket pair for the active buffer: (buffer id, revision, cursor,
@@ -71,6 +102,13 @@ type BracketCache = Option<(usize, u64, usize, Option<(usize, usize)>)>;
 /// Files larger than this are opened on a background thread so the UI keeps
 /// painting (and can show "Opening …") instead of freezing.
 const ASYNC_OPEN_THRESHOLD: u64 = 4 * 1024 * 1024;
+
+/// Which all-buffer flow a pending Save As belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BatchKind {
+    SaveAll,
+    QuitAll,
+}
 
 /// Main application object.
 pub struct App {
@@ -97,24 +135,75 @@ pub struct App {
     /// Empty in headless runs, which must never read or write the user's
     /// profile — that is what keeps the integration tests deterministic.
     pub data_dir: PathBuf,
-    /// The generation the last recovery snapshot was written from.
-    snapshot_generation: u64,
-    /// When that snapshot was written, for the debounce.
-    snapshot_at: Option<Instant>,
+    /// Per-App v2 recovery session, bounded worker and per-buffer generations.
+    recovery: recovery::RecoveryState,
+    /// True when the quit flow reached a clean exit (save/discard prompts done).
+    clean_exit: bool,
+    /// True when the event loop stopped on an error; recovery must not be
+    /// treated as a clean shutdown.
+    recovery_abort: bool,
 
     tx: Sender<Job>,
     rx: Receiver<Job>,
     open_generation: u64,
+    /// Async opens that have not reported yet, by request id.
+    ///
+    /// Every target gets its own id: a slow large file must not be cancelled
+    /// by a later, unrelated one. The map also deduplicates a second request
+    /// for a path that is already loading.
+    pending_opens: BTreeMap<u64, Arc<Loading>>,
+    /// Cursor to restore once the matching async open lands.
+    pending_open_cursor: HashMap<u64, (usize, usize)>,
+    /// Request whose loader is on screen, if any.
+    loading_request: Option<u64>,
+    /// The large save currently running on a worker thread, if any.
+    ///
+    /// At most one, because two writers to the same file can only disagree
+    /// about which bytes are on disk. While it is in flight, editing stays
+    /// possible — that is the whole point — but anything that would leave the
+    /// buffer (close, quit, Save As, a second save) is refused until it lands.
+    pub(crate) pending_save: Option<files::PendingSave>,
+    /// Monotonic id for save requests.
+    save_request: u64,
+    /// Test-only gate for the next large save.
+    pub(crate) save_gate: Option<Arc<files::SaveGate>>,
+    /// Orphan recovery sessions waiting for the user to choose.
+    pub(crate) recovery_orphans: Vec<crate::recovery::v2::OrphanSession>,
+    /// Buffers saved so far by a Save All that is still running.
+    ///
+    /// A Save All can now span several worker writes, so its progress cannot
+    /// live in a local variable on one call stack.
+    pub(crate) save_all_saved: usize,
+    /// Buffer size above which Ctrl+S runs on a worker thread.
+    ///
+    /// Below this the coordination costs more than the write: a few megabytes
+    /// take single-digit milliseconds, and a message that appears and vanishes
+    /// is worse than a frame that arrives slightly later. Tests lower it so the
+    /// asynchronous path can be exercised with small fixtures.
+    pub(crate) async_save_threshold: usize,
     /// The open currently in flight, if any.
     ///
     /// Held as an `Arc` because the worker writes the byte counter into the
     /// same allocation the renderer reads it from — there is no second copy to
-    /// keep in step, and no lock on the paint path.
+    /// keep in step, and no lock on the paint path. When several opens are in
+    /// flight this is the newest one; the others keep running.
     pub loading: Option<Arc<Loading>>,
     pub file_index: Option<Vec<String>>,
     pub index_loading: bool,
     /// Set while waiting for the user to confirm quitting.
     quit_pending: bool,
+    /// Document id whose tab should close after a pending Save As succeeds.
+    ///
+    /// Set by Save-and-close on an untitled buffer. Cleared by every cancel or
+    /// failure path so a later ordinary Save As cannot close the tab.
+    pending_close_after_save: Option<usize>,
+    /// A Save All / Quit All batch waiting on a Save As or conflict decision.
+    ///
+    /// Narrow on purpose: there is no event-loop queue, just the kind of batch
+    /// and a fresh scan of modified document ids whenever it resumes.
+    pending_batch: Option<BatchKind>,
+    /// One-shot stage failure for integration tests; production leaves it None.
+    save_failure_stage: Option<crate::filesystem::SaveFailureStage>,
     brackets_cache: BracketCache,
     /// Last mouse press, for double- and triple-click selection.
     last_click: Option<(Instant, u16, u16)>,
@@ -152,6 +241,8 @@ pub struct App {
     /// already open, so nothing here can go stale against its text — closing
     /// one of the two closes the view (see `close_active`).
     pub diff: Option<DiffView>,
+    /// Document id of a temporary point-in-time comparison buffer, if any.
+    diff_ephemeral: Option<usize>,
     /// A comparison waiting for its file to finish loading.
     ///
     /// `(the buffer to compare with, the path being opened)`. Held rather than
@@ -183,25 +274,49 @@ impl App {
         enhanced_keys: bool,
         paths: Vec<PathBuf>,
     ) -> Self {
+        Self::new_with_targets(
+            config,
+            config_path,
+            warnings,
+            enhanced_keys,
+            paths.into_iter().map(OpenTarget::new).collect(),
+        )
+    }
+
+    /// Build the application, opening each target at the requested position.
+    ///
+    /// A position for a large file cannot be applied at once — the document
+    /// does not exist yet — so it is attached to the load request and applied
+    /// when that document arrives (see `pending_open_cursor`).
+    pub fn new_with_targets(
+        config: Config,
+        config_path: PathBuf,
+        warnings: Vec<String>,
+        enhanced_keys: bool,
+        targets: Vec<OpenTarget>,
+    ) -> Self {
         let mut app = Self::base(config, config_path, warnings, enhanced_keys);
 
         app.load_recent();
 
-        if paths.is_empty() {
+        if targets.is_empty() {
             if app.config.editor.restore_session {
                 if !app.restore_session() {
-                    app.buffers.push(Document::untitled());
+                    let doc = app.blank_document();
+                    app.buffers.push(doc);
                 }
             } else {
-                app.buffers.push(Document::untitled());
+                let doc = app.blank_document();
+                app.buffers.push(doc);
             }
         } else {
-            for path in paths {
-                app.open_path(path);
+            for target in targets {
+                app.open_target(target);
             }
         }
         if app.buffers.is_empty() {
-            app.buffers.push(Document::untitled());
+            let doc = app.blank_document();
+            app.buffers.push(doc);
         }
 
         app.ensure_panes();
@@ -232,7 +347,8 @@ impl App {
         app.data_dir = PathBuf::new();
         app.cwd = cwd;
         app.clipboard = Clipboard::internal_only();
-        app.buffers.push(Document::untitled());
+        let doc = app.blank_document();
+        app.buffers.push(doc);
         app.ensure_panes();
         app
     }
@@ -253,8 +369,9 @@ impl App {
             panes: Vec::new(),
             active_pane: 0,
             data_dir: platform::data_dir(),
-            snapshot_generation: 0,
-            snapshot_at: None,
+            recovery: recovery::RecoveryState::default(),
+            clean_exit: false,
+            recovery_abort: false,
             config,
             theme,
             keymap: Keymap::defaults(),
@@ -272,11 +389,24 @@ impl App {
             tx,
             rx,
             open_generation: 0,
+            pending_opens: BTreeMap::new(),
+            pending_open_cursor: HashMap::new(),
+            loading_request: None,
+            pending_save: None,
+            save_request: 0,
+            save_gate: None,
+            save_all_saved: 0,
+            recovery_orphans: Vec::new(),
+            async_save_threshold: files::ASYNC_SAVE_THRESHOLD,
             loading: None,
             file_index: None,
             index_loading: false,
             quit_pending: false,
+            pending_close_after_save: None,
+            pending_batch: None,
+            save_failure_stage: None,
             diff: None,
+            diff_ephemeral: None,
             pending_compare: None,
             brackets_cache: None,
             last_click: None,
@@ -387,7 +517,20 @@ impl App {
     /// Run until the user quits.
     pub fn run(&mut self, terminal: &mut crate::terminal::VibeTerminal) -> crate::Result<()> {
         info!("event loop started");
+        // From here on a termination signal is consumed by this loop rather
+        // than by the watcher thread, so the final recovery snapshot can be
+        // written before the process exits.
+        let _signals = crate::terminal::SignalBridge::activate();
         while self.running {
+            if let Some(signal) = crate::terminal::take_pending_signal() {
+                // A signal is an abnormal exit: keep the recovery namespace
+                // (do not claim a clean shutdown) but queue and drain the
+                // current text first.
+                self.recovery_abort = true;
+                self.shutdown();
+                info!(signal, "event loop stopped by signal");
+                return Err(crate::Error::Signal(signal));
+            }
             // A lapsed `Ctrl+K` has to be forgotten before the frame that
             // draws the bar, or the bar keeps advertising a layer that is no
             // longer waiting for anything.
@@ -410,7 +553,7 @@ impl App {
             // not burn CPU when idle. While a file is opening the timeout also
             // paces the spinner: at 200 ms it would step four times a second,
             // which reads as a stutter rather than as motion.
-            let timeout = if self.loading.is_some() {
+            let timeout = if self.loading.is_some() || self.pending_save.is_some() {
                 Duration::from_millis(80)
             } else if self.ui.messages.is_empty() {
                 Duration::from_millis(200)
@@ -428,12 +571,14 @@ impl App {
                     }
                     Err(e) => {
                         log_error!("event read failed: {e}");
+                        self.recovery_abort = true;
                         break;
                     }
                 },
                 Ok(false) => {}
                 Err(e) => {
                     log_error!("event poll failed: {e}");
+                    self.recovery_abort = true;
                     break;
                 }
             }
@@ -448,26 +593,44 @@ impl App {
         while let Ok(job) = self.rx.try_recv() {
             match job {
                 Job::Opened {
-                    generation,
+                    request,
                     path,
                     result,
                 } => {
-                    if generation != self.open_generation {
-                        debug!("discarding stale open result for {}", path.display());
+                    if self.pending_opens.remove(&request).is_none() {
+                        debug!("discarding unknown open result for {}", path.display());
                         continue;
                     }
-                    // The loader belongs to this generation, so it goes away
-                    // whatever the outcome — an error is not a reason to keep
-                    // spinning.
-                    self.loading = None;
+                    // The loader follows the newest still-pending request.
+                    if self.loading_request == Some(request) {
+                        match self.pending_opens.last_key_value() {
+                            Some((next, loading)) => {
+                                self.loading_request = Some(*next);
+                                self.loading = Some(Arc::clone(loading));
+                            }
+                            None => {
+                                self.loading_request = None;
+                                self.loading = None;
+                            }
+                        }
+                    }
+                    let cursor = self.pending_open_cursor.remove(&request);
                     match *result {
                         Ok(opened) => {
                             let name = path.display().to_string();
                             self.install(path, opened);
+                            if let Some((line, col)) = cursor {
+                                if let Some(doc) = self.active_doc_mut() {
+                                    doc.goto_line_col(line, col);
+                                }
+                            }
                             self.success(format!("Opened {name}"));
                         }
                         Err(e) => self.error(e.user_message()),
                     }
+                }
+                Job::Saved { request, result } => {
+                    self.finish_async_save(request, *result);
                 }
                 Job::Index(files) => {
                     self.index_loading = false;
@@ -506,6 +669,7 @@ impl App {
                         }
                     }
                 }
+                Job::Recovery(event) => self.handle_recovery_event(event),
             }
         }
         // Files that other programs wrote while the frame was being drawn.
@@ -515,16 +679,16 @@ impl App {
     /// Finish the session: persist what should persist, drop what should not.
     ///
     /// Public so a test — or a future front end — can end a session without
-    /// going through the event loop.
+    /// going through the event loop. The recovery namespace is removed only
+    /// when the quit flow reached a clean exit (or nothing is unsaved) and the
+    /// loop did not stop on an I/O error.
     pub fn shutdown(&mut self) {
         self.save_recent();
         if self.config.editor.restore_session {
             self.save_session();
         }
-        // A clean exit means the user was asked about the unsaved buffers and
-        // answered. Keeping a copy would make "discard" a lie; what a crash
-        // leaves behind is the case that never got to ask.
-        self.clear_snapshot();
+        let clean = !self.recovery_abort && (self.clean_exit || !self.has_unsaved());
+        self.shutdown_recovery(clean);
     }
 
     // ---------------------------------------------------------------- events
@@ -1417,8 +1581,20 @@ impl App {
 
     // ------------------------------------------------------------- commands
 
+    /// True while a save is running on the worker thread.
+    ///
+    /// The status bar shows a `saving…` segment from this, so a long write is
+    /// visible for as long as it takes rather than for as long as a toast lasts.
+    pub fn is_saving(&self) -> bool {
+        self.pending_save.is_some()
+    }
+
     /// Execute a named command.
     pub fn execute(&mut self, cmd: Command) {
+        if self.diff.is_some() && !cmd.allowed_in_diff() {
+            self.warn("Close the comparison before changing a buffer (Esc)");
+            return;
+        }
         debug!("command: {}", cmd.id());
         self.remember_command(cmd);
         match cmd {
@@ -1577,12 +1753,21 @@ impl App {
             Command::ToggleFold => self.toggle_fold(),
             Command::FoldAll => self.fold_all(),
             Command::UnfoldAll => self.unfold_all(),
+            Command::ToggleBookmark => {
+                let line = self
+                    .active_doc()
+                    .map(|d| d.cursor_line_col().0)
+                    .unwrap_or(0);
+                self.toggle_active_bookmark(line);
+            }
             Command::ToggleBookmarkPanel => self.toggle_bookmark_panel(),
             Command::FocusBookmarkPanel => self.focus_bookmark_panel(),
             Command::WordCount => self.word_count(),
             Command::ShowStats => self.show_stats(),
             Command::Help => self.open_help(),
             Command::KeyReport => self.open_key_report(),
+            Command::Messages => self.open_messages(),
+            Command::Recovery => self.open_recovery_panel(),
             Command::CommandPalette => self.open_palette(ui::PaletteMode::Commands),
         }
     }

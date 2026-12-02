@@ -75,7 +75,9 @@ restore_session = false
 clipboard = "auto"
 
 [ui]
-# "vibe-dark" or "vibe-light". Individual colours can be overridden in [colors].
+# "vibe-dark", "vibe-light" or "vibe-contrast" (a measured high-contrast
+# palette for legibility over taste). Individual colours can be overridden in
+# [colors].
 theme = "vibe-dark"
 # Show the contextual shortcut hints on the last row.
 show_hints = true
@@ -83,7 +85,10 @@ show_hints = true
 show_tabs = true
 # Mouse wheel scrolling, click to place the cursor, double-click to select a word.
 mouse = true
-# How long notifications stay on screen.
+# How long informational notifications stay on screen, in milliseconds. Warnings
+# and errors ignore this: they stay until they are replaced or the message
+# centre (Command Palette -> Show Messages) is cleared, because "could not save"
+# is not something to miss while looking away.
 message_timeout_ms = 4000
 # Show the application bar at the top.
 show_topbar = true
@@ -103,8 +108,23 @@ watch_external_changes = true
 # Keep a copy of the unsaved buffers under the data directory, so a crash or a
 # killed terminal cannot lose them. A clean exit throws the copy away.
 recover_unsaved = true
+# Show what was recovered — file, age, size — and restore only what you choose.
+# Off by default: silently restoring your work is the behaviour people rely on.
+recover_prompt = false
 # How many entries to remember for Ctrl+P / the open prompt.
 recent_files = 20
+# How many files the Quick Open walk may index. This is a latency budget for
+# typing, not a statement about the project: when the cap is reached the last
+# row of the picker says so instead of pretending the list is complete.
+find_files = 50000
+# Directory the Quick Open walk starts from, relative to the working directory.
+# Unset means the working directory itself. Recent files are always offered,
+# even when they live outside this root.
+# find_root = "."
+# Honour .gitignore files (including nested ones) while indexing. On by default:
+# a project's own rules describe its source better than any built-in list. Off,
+# only the fixed list of VCS and build directories is skipped.
+respect_gitignore = true
 
 [terminal]
 # Kitty keyboard protocol: "auto" (enable when the terminal is known to support

@@ -256,6 +256,9 @@ impl App {
                 }
             }
         }
+        if self.diff.is_none() {
+            self.remove_ephemeral_diff_buffer();
+        }
         let last = self.buffers.len().saturating_sub(1);
         let fallback = removed.saturating_sub(1).min(last);
         for pane in &mut self.panes {

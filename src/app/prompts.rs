@@ -5,6 +5,7 @@
 //! editor.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use std::path::PathBuf;
 
 use super::App;
 use crate::buffer::Edit;
@@ -84,17 +85,27 @@ impl App {
             // With sections on screen the category is already said above the
             // row, so an unbound command has nothing to add there — only the
             // flat, filtered list needs it to keep the groups visible.
-            let detail = if !keys.is_empty() {
+            let mut detail = if !keys.is_empty() {
                 keys
             } else if query.trim().is_empty() {
                 String::new()
             } else {
                 cmd.category().label().to_string()
             };
+            let blocked = cmd.blocked_reason(self.diff.is_some(), self.active_doc().is_some());
+            let action = match blocked {
+                Some(reason) => {
+                    // The reason replaces the shortcut: it is the thing the
+                    // user needs to read before pressing Enter.
+                    detail = reason.to_string();
+                    PaletteAction::Blocked(reason.to_string())
+                }
+                None => PaletteAction::Run(cmd),
+            };
             scored.push((
                 m.score,
                 cmd.category(),
-                PaletteItem::entry(cmd.title(), detail, m.positions, PaletteAction::Run(cmd)),
+                PaletteItem::entry(cmd.title(), detail, m.positions, action),
             ));
         }
         // Score first, then category. `Command::ALL` is declaration order, and
@@ -132,25 +143,93 @@ impl App {
 
     fn file_items(&self, query: &str, compare: bool) -> Vec<PaletteItem> {
         let Some(index) = &self.file_index else {
-            return Vec::new();
+            // The walk runs in the background; an empty list would look like
+            // "this project has no files", so say what is happening instead.
+            return vec![PaletteItem::Group(if self.index_loading {
+                "Indexing files…".to_string()
+            } else {
+                "File index unavailable".to_string()
+            })];
         };
-        let hits = fuzzy::filter(index, query, |s| s.clone(), PALETTE_LIMIT);
-        hits.into_iter()
-            .map(|(idx, m)| {
-                let rel = index[idx].clone();
-                let full = self.cwd.join(&rel);
-                PaletteItem::entry(
-                    rel,
-                    String::new(),
-                    m.positions,
-                    if compare {
-                        PaletteAction::CompareFile(full)
-                    } else {
-                        PaletteAction::OpenFile(full)
-                    },
-                )
-            })
-            .collect()
+        let hits = fuzzy::filter(index, query, |s| s.as_str(), PALETTE_LIMIT);
+        let search = !query.trim().is_empty();
+
+        let mut out: Vec<PaletteItem> = Vec::new();
+        if !search {
+            // Recent files are the ones the user is most likely to want, and
+            // they may live outside the indexed root. Show them first.
+            let recents: Vec<&PathBuf> = self.recent.iter().filter(|p| p.exists()).collect();
+            if !recents.is_empty() {
+                out.push(PaletteItem::Group("Recent".to_string()));
+                for path in &recents {
+                    let label = path
+                        .strip_prefix(&self.cwd)
+                        .unwrap_or(path)
+                        .to_string_lossy()
+                        .to_string();
+                    out.push(PaletteItem::entry(
+                        label,
+                        path.to_string_lossy().to_string(),
+                        Vec::new(),
+                        if compare {
+                            PaletteAction::CompareFile((*path).clone())
+                        } else {
+                            PaletteAction::OpenFile((*path).clone())
+                        },
+                    ));
+                }
+                out.push(PaletteItem::Group("Files".to_string()));
+            }
+        }
+
+        if hits.is_empty() {
+            if search {
+                out.push(PaletteItem::Group("No files match".to_string()));
+            }
+            return out;
+        }
+
+        let recent_set: std::collections::HashSet<PathBuf> = self.recent.iter().cloned().collect();
+        for (idx, m) in hits {
+            let rel = &index[idx];
+            let full = self.cwd.join(rel);
+            if !search && recent_set.contains(&full) {
+                continue;
+            }
+            out.push(PaletteItem::entry(
+                rel.clone(),
+                String::new(),
+                m.positions,
+                if compare {
+                    PaletteAction::CompareFile(full)
+                } else {
+                    PaletteAction::OpenFile(full)
+                },
+            ));
+        }
+
+        // Make the bounded strategy visible rather than letting a truncated
+        // walk look like a complete project.
+        if index.len() >= self.config.files.find_files {
+            out.push(PaletteItem::Group(format!(
+                "Showing the first {} files (files.find_files)",
+                self.config.files.find_files
+            )));
+        }
+        out
+    }
+
+    /// Directory the file finder walks, honouring `files.find_root`.
+    pub(crate) fn index_root(&self) -> PathBuf {
+        let Some(root) = self.config.files.find_root.as_deref() else {
+            return self.cwd.clone();
+        };
+        let path = PathBuf::from(root);
+        if path.is_absolute() {
+            path
+        } else {
+            self.cwd.join(path)
+        }
     }
 
     pub fn open_find(&mut self, with_replace: bool) {
@@ -228,6 +307,14 @@ impl App {
             note: String::new(),
             lines,
         });
+    }
+
+    /// Open the message centre.
+    ///
+    /// The same list the toast stack reads, with the persistent entries that
+    /// have scrolled out of it.
+    pub fn open_messages(&mut self) {
+        self.ui.overlay = Overlay::Messages(crate::ui::MessageLogState { scroll: 0 });
     }
 
     pub fn goto_prompt(&mut self) {
@@ -463,22 +550,61 @@ impl App {
         self.replace_all_with(&replacement, regex);
     }
 
-    pub(crate) fn replace_all_with(&mut self, replacement: &str, regex: bool) {
+    pub(crate) fn replace_all_with(&mut self, replacement: &str, regex: bool) -> bool {
+        self.replace_all_with_full_limit(replacement, regex, search::FULL_MATCHES)
+    }
+
+    /// `full_limit` is the budget for the confirming rescan. Production always
+    /// passes [`search::FULL_MATCHES`]; the P0 regression test passes a tiny
+    /// budget so the boundary can be reached without a multi-gigabyte fixture.
+    ///
+    /// Returns `false` only when the operation was refused because completeness
+    /// could not be proven; the caller must then leave the persistent error
+    /// dialog in place instead of restoring the replace bar.
+    fn replace_all_with_full_limit(
+        &mut self,
+        replacement: &str,
+        regex: bool,
+        full_limit: usize,
+    ) -> bool {
         let replacement = replacement.to_string();
         let Some(idx) = self.active_index() else {
-            return;
+            return true;
         };
         // Replacing the truncated prefix and reporting its length would be a
         // silent partial edit, so finish the scan first. This is the one place
         // a blocking scan is acceptable: applying millions of edits blocks
         // anyway, and a wrong answer here corrupts the file.
         if self.search.matches.truncated {
+            // Probe one past the budget: exactly `full_limit` matches is a
+            // complete answer and may proceed; `full_limit + 1` proves the file
+            // is over the cap and must be refused.
+            let prior = self.search.clone();
             self.search
-                .rescan_with(&self.buffers[idx], search::FULL_MATCHES);
+                .rescan_with(&self.buffers[idx], full_limit.saturating_add(1));
+            if self.search.matches.truncated {
+                // The attempt changed nothing: put the visible search state
+                // back exactly as it was before the rescan.
+                self.search = prior;
+                let message = format!(
+                    "Replace All stopped: the document has more than {full_limit} matches. \
+                     No text was changed. Narrow the search (whole word, case, a longer \
+                     query) or replace a smaller part."
+                );
+                self.error(message.clone());
+                self.ui.overlay = Overlay::Confirm(Confirm {
+                    title: "Replace All stopped".to_string(),
+                    prompt: message,
+                    items: vec!["OK".to_string()],
+                    selected: 0,
+                    action: ConfirmAction::Dismiss,
+                });
+                return false;
+            }
         }
         if self.search.ranges().is_empty() {
             self.info("No matches to replace");
-            return;
+            return true;
         }
         let ranges: Vec<std::ops::Range<usize>> = self.search.ranges().to_vec();
         let source = self.buffers[idx].text();
@@ -496,6 +622,7 @@ impl App {
         self.buffers[idx].apply_batch(edits, cursor);
         self.after_edit();
         self.success(format!("Replaced {count} occurrence(s)"));
+        true
     }
 
     // ------------------------------------------------------- overlay input
@@ -614,7 +741,9 @@ impl App {
                 }
             },
             Overlay::SaveAs(mut p) => match key.code {
-                KeyCode::Esc => {}
+                KeyCode::Esc => {
+                    self.cancel_save_as();
+                }
                 KeyCode::Enter => {
                     let value = p.input.value().trim().to_string();
                     if value.is_empty() {
@@ -652,7 +781,14 @@ impl App {
                 }
             },
             Overlay::Confirm(mut c) => match key.code {
-                KeyCode::Esc => {}
+                KeyCode::Esc => match &c.action {
+                    ConfirmAction::SaveAsOverwrite { .. } => self.cancel_save_as(),
+                    ConfirmAction::OverwriteExternal { .. } => {
+                        self.cancel_batch();
+                    }
+                    ConfirmAction::Quit => self.cancel_quit_prompt(),
+                    _ => {}
+                },
                 KeyCode::Enter => {
                     super::files::handle_confirm(self, c.action.clone(), c.selected);
                 }
@@ -711,14 +847,89 @@ impl App {
                 }
                 _ => self.ui.overlay = Overlay::Help(h),
             },
+            // The recovery centre: choose what to restore. Nothing here deletes.
+            Overlay::Recovery(mut state) => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => {
+                    self.postpone_recovery();
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    if !state.entries.is_empty() {
+                        state.selected = (state.selected + 1).min(state.entries.len() - 1);
+                    }
+                    self.ui.overlay = Overlay::Recovery(state);
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    state.selected = state.selected.saturating_sub(1);
+                    self.ui.overlay = Overlay::Recovery(state);
+                }
+                KeyCode::Char(' ') => {
+                    if let Some(entry) = state.entries.get_mut(state.selected) {
+                        entry.marked = !entry.marked;
+                    }
+                    self.ui.overlay = Overlay::Recovery(state);
+                }
+                KeyCode::Char('a') => {
+                    let all_marked = state.entries.iter().all(|e| e.marked);
+                    for entry in &mut state.entries {
+                        entry.marked = !all_marked;
+                    }
+                    self.ui.overlay = Overlay::Recovery(state);
+                }
+                KeyCode::Enter => {
+                    let chosen: std::collections::BTreeSet<(usize, usize)> =
+                        state.chosen().into_iter().collect();
+                    self.ui.overlay = Overlay::None;
+                    self.restore_recovery(&chosen);
+                }
+                _ => self.ui.overlay = Overlay::Recovery(state),
+            },
+            // The message centre is a read-only list, except for the one action
+            // that makes it useful the second time: forget what is stale.
+            Overlay::Messages(mut m) => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => {}
+                KeyCode::Down => {
+                    m.scroll = m.scroll.saturating_add(1);
+                    self.ui.overlay = Overlay::Messages(m);
+                }
+                KeyCode::Up => {
+                    m.scroll = m.scroll.saturating_sub(1);
+                    self.ui.overlay = Overlay::Messages(m);
+                }
+                KeyCode::PageDown | KeyCode::End => {
+                    m.scroll = self.ui.messages.len();
+                    self.ui.overlay = Overlay::Messages(m);
+                }
+                KeyCode::PageUp | KeyCode::Home => {
+                    m.scroll = 0;
+                    self.ui.overlay = Overlay::Messages(m);
+                }
+                KeyCode::Char('c') => {
+                    self.ui.clear_messages();
+                    self.ui.overlay = Overlay::Messages(m);
+                }
+                _ => self.ui.overlay = Overlay::Messages(m),
+            },
         }
     }
 
     fn run_palette_action(&mut self, action: PaletteAction) {
         match action {
             PaletteAction::Run(cmd) => self.execute(cmd),
-            PaletteAction::OpenFile(path) => self.open_path(path),
-            PaletteAction::CompareFile(path) => self.compare_with_path(path),
+            PaletteAction::OpenFile(path) => {
+                if self.diff.is_some() {
+                    self.warn("Close the comparison before opening another buffer (Esc)");
+                } else {
+                    self.open_path(path);
+                }
+            }
+            PaletteAction::CompareFile(path) => {
+                if self.diff.is_some() {
+                    self.warn("Close the comparison before starting another (Esc)");
+                } else {
+                    self.compare_with_path(path);
+                }
+            }
+            PaletteAction::Blocked(reason) => self.warn(reason),
         }
     }
 
@@ -889,8 +1100,7 @@ fn replace_key(app: &mut App, r: &mut ReplaceBar, key: &KeyEvent) -> bool {
         }
         KeyCode::Enter if alt => {
             let (replacement, regex) = (r.replace.value().to_string(), r.regex);
-            app.replace_all_with(&replacement, regex);
-            return true;
+            return app.replace_all_with(&replacement, regex);
         }
         KeyCode::Enter => {
             if r.focus_replace {
@@ -1072,4 +1282,172 @@ fn parse_line_col(value: &str) -> Option<(usize, Option<usize>)> {
     }
     let col = parts.next().and_then(|c| c.trim().parse::<usize>().ok());
     Some((line, col))
+}
+
+#[cfg(test)]
+mod p0_regression {
+    use super::*;
+    use crate::buffer::{Caret, Document};
+    use crate::config::Config;
+    use crate::ui::Level;
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+
+    fn app_with(body: &str) -> App {
+        let mut app = App::headless(std::env::temp_dir(), Config::default());
+        app.buffers[0] = Document::from_text(body, None);
+        app
+    }
+
+    fn prime(app: &mut App, query: Query, limit: usize) {
+        app.search.query = query;
+        app.search.active = true;
+        app.search.rescan_with(&app.buffers[0], limit);
+    }
+
+    fn dismiss(app: &mut App) {
+        app.handle_event(Event::Key(KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+        )));
+    }
+
+    /// The original red: over the budget must make zero edits, preserve the
+    /// visible search state, and leave a persistent actionable error.
+    #[test]
+    fn replace_all_does_not_edit_a_prefix_after_a_capped_full_rescan() {
+        let body = "a a a a a a a a a a";
+        let mut app = app_with(body);
+        prime(&mut app, Query::literal("a"), 3);
+        let prior_ranges = app.search.matches.ranges.clone();
+        let prior_current = app.search.matches.current;
+        let prior_truncated = app.search.matches.truncated;
+        let prior_error = app.search.matches.error.clone();
+        let prior_origin = app.search.origin;
+        assert!(prior_truncated, "fixture must leave the search capped");
+
+        let applied = app.replace_all_with_full_limit("z", false, 3);
+
+        assert!(!applied, "an incomplete scan is refused");
+        assert_eq!(app.buffers[0].text(), body, "zero document edits");
+        assert_eq!(app.search.query, Query::literal("a"));
+        assert_eq!(app.search.matches.ranges, prior_ranges);
+        assert_eq!(app.search.matches.current, prior_current);
+        assert_eq!(app.search.matches.truncated, prior_truncated);
+        assert_eq!(app.search.matches.error, prior_error);
+        assert_eq!(app.search.origin, prior_origin);
+        assert!(app.search.active);
+
+        let prompt = match &app.ui.overlay {
+            Overlay::Confirm(c) => c.prompt.clone(),
+            other => panic!("expected a persistent error dialog, got {:?}", other.kind()),
+        };
+        assert!(prompt.contains("more than 3 matches"), "{prompt}");
+        assert!(prompt.contains("No text was changed"), "{prompt}");
+        assert_eq!(app.last_level(), Some(Level::Error));
+        assert!(
+            app.last_message()
+                .unwrap_or_default()
+                .contains("Replace All"),
+            "the status text is actionable: {:?}",
+            app.last_message()
+        );
+
+        // It is an overlay, not a four-second toast: message pruning does not
+        // remove it.
+        app.ui.prune();
+        assert!(matches!(app.ui.overlay, Overlay::Confirm(_)));
+
+        dismiss(&mut app);
+        assert!(matches!(app.ui.overlay, Overlay::None));
+        assert_eq!(app.buffers[0].text(), body);
+    }
+
+    #[test]
+    fn replace_all_proceeds_when_the_full_scan_exactly_fills_the_budget() {
+        let mut app = app_with("a a a");
+        prime(&mut app, Query::literal("a"), 3);
+        assert!(app.search.matches.truncated, "three is the live cap");
+
+        let applied = app.replace_all_with_full_limit("z", false, 3);
+
+        assert!(applied, "exactly three is a complete answer");
+        assert_eq!(app.buffers[0].text(), "z z z");
+        assert_eq!(app.last_message(), Some("Replaced 3 occurrence(s)"));
+        assert!(matches!(app.ui.overlay, Overlay::None));
+    }
+
+    #[test]
+    fn replace_all_with_zero_matches_changes_nothing() {
+        let mut app = app_with("b b");
+        prime(&mut app, Query::literal("a"), 3);
+        assert!(app.search.matches.ranges.is_empty());
+
+        let applied = app.replace_all_with_full_limit("z", false, 3);
+
+        assert!(applied, "no matches is handled, not refused");
+        assert_eq!(app.buffers[0].text(), "b b");
+        assert_eq!(app.last_message(), Some("No matches to replace"));
+        assert!(matches!(app.ui.overlay, Overlay::None));
+        assert!(app.search.matches.ranges.is_empty());
+    }
+
+    #[test]
+    fn replace_all_expands_regex_captures_and_undoes_as_one_step() {
+        let mut app = app_with("ab ab");
+        let query = Query {
+            text: "(a)(b)".to_string(),
+            regex: true,
+            case_sensitive: true,
+            whole_word: false,
+        };
+        prime(&mut app, query, 100);
+
+        assert!(app.replace_all_with_full_limit("$2$1", true, 100));
+
+        assert_eq!(app.buffers[0].text(), "ba ba");
+        assert!(app.buffers[0].undo(), "one undo restores the batch");
+        assert_eq!(app.buffers[0].text(), "ab ab");
+        assert!(!app.buffers[0].can_undo(), "no second step was created");
+    }
+
+    #[test]
+    fn replace_all_handles_multiline_regex_matches() {
+        let mut app = app_with("a\nb\na\nb");
+        let query = Query {
+            text: "a\nb".to_string(),
+            regex: true,
+            case_sensitive: true,
+            whole_word: false,
+        };
+        prime(&mut app, query, 100);
+
+        assert!(app.replace_all_with_full_limit("X", true, 100));
+
+        assert_eq!(app.buffers[0].text(), "X\nX");
+        assert!(app.buffers[0].undo());
+        assert_eq!(app.buffers[0].text(), "a\nb\na\nb");
+    }
+
+    #[test]
+    fn replace_all_with_extra_carets_applies_once_and_leaves_refreshed_search() {
+        let mut app = app_with("a a a");
+        app.buffers[0].set_cursor(0);
+        assert!(app.buffers[0].add_caret(Caret::at(4)));
+        assert_eq!(app.buffers[0].caret_count(), 2);
+        prime(&mut app, Query::literal("a"), 100);
+
+        assert!(app.replace_all_with_full_limit("z", false, 100));
+
+        assert_eq!(app.buffers[0].text(), "z z z", "no duplicated caret edits");
+        assert_eq!(app.buffers[0].caret_count(), 1);
+        assert_eq!(app.search.query, Query::literal("a"));
+        assert!(
+            app.search.matches.ranges.is_empty(),
+            "the search refreshed to no old matches"
+        );
+        assert!(!app.search.matches.truncated);
+
+        assert!(app.buffers[0].undo());
+        assert_eq!(app.buffers[0].text(), "a a a");
+    }
 }

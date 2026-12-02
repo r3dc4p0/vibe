@@ -150,14 +150,90 @@ words and the first keystroke splits the group apart.
 
 ### Atomic saving
 
-`filesystem::save` writes to a temporary file in the same directory, `fsync`s it,
-copies the original permissions, renames it over the target and then `fsync`s the
-directory. A crash therefore leaves either the old file or the new one, never a
-truncated one. The buffer is only marked clean *after* the rename succeeds — the
-editor never claims a save it did not perform.
+`filesystem::save` writes to a temporary file in the same directory with a mode
+no broader than the target (0600 for a new file), copies ownership and the
+platform-supported xattrs/ACL, applies the final mode, `fsync`s it, and then
+publishes it. An ordinary named-buffer save captures the destination once and
+uses that same identity for the conflict decision and the precondition: a
+baseline-absent path publishes with `fs::hard_link` only if still absent, and an
+existing target is replaced with `std::fs::rename` only after a final snapshot
+recheck. The same hard-link publication backs new Save As targets. Successful publication is followed by a
+directory `fsync`. A crash therefore leaves either the old file or the new one,
+never a truncated one. The buffer is only marked clean *after* publication and
+the required durability steps succeed — the editor never claims a save it did
+not perform.
+
+Unix metadata copying uses safe `rustix` xattr/fchown APIs; macOS ACLs use one
+narrowly scoped `fcopyfile(COPYFILE_ACL)` wrapper because ACLs are not exposed
+through the xattr list. Metadata is preserve-or-refuse: `security.*`,
+`system.posix_acl_*`, every other xattr, and foreign owner/group are copied when
+the kernel permits. An EPERM/EACCES or any read/copy/chown failure fails the
+save and cleans the temp. A writable shared-group file whose ownership cannot be
+preserved is intentionally refused; this availability tradeoff is safer than
+publishing with a lost ACL, label or owner. On Windows, current stable
+`std::fs::rename` is documented to replace an existing destination and is the
+replacement mechanism, but Windows metadata is not guaranteed and runtime
+validation is deferred to the Phase 7 CI gate.
 
 The file's EOL style and encoding are properties of the document, applied on
 write, so a CRLF file stays CRLF after editing.
+
+### A large save leaves the input thread
+
+Encoding, writing and syncing a big buffer is the longest thing the editor does
+on purpose, and doing it on the input thread froze the window for as long as it
+took: 100 ms on a 64 MiB buffer, more on slower disks. A save of a buffer above
+`ASYNC_SAVE_THRESHOLD` (16 MiB) now runs on a single worker thread, and the
+input thread only does the part that needs the user: deciding whether the save
+may overwrite anything.
+
+Three decisions make that safe rather than merely faster.
+
+**The destination decision is made once, on the input thread, by the same code.**
+`save_plan` is the single place that inspects the destination and returns either
+a precondition (`Replace`, `Absent` or `Snapshot`) or "this needs the user". The
+synchronous path and the worker path both go through it, so the two cannot
+disagree about whether overwriting is allowed — and the precondition is enforced
+again inside the write, immediately before publication, which narrows the
+check→write window instead of widening it.
+
+**The buffer is marked clean as of the epoch the save saw, not as of now.**
+`Document::snapshot` is an `O(1)` rope clone, so taking the text does not copy
+it; the worker materialises it. The save records `History::epoch` — the count of
+text-changing steps — and completion calls `mark_saved_at(epoch)`. Anything typed
+while the write was in flight leaves `text_applied` past that epoch, so the
+buffer stays dirty and the message says the newer edits are not on disk. The
+alternative — marking clean on completion — would report text as saved that the
+file has never contained.
+
+**Nothing that would leave the buffer runs while the write is in flight.**
+Closing, quitting, Save As, Save All and a second save are refused with a message
+naming the file. Each would either exit with the request unfinished or start a
+second writer whose result depends on which finished last. One save is in flight
+at a time, which is why a single worker is enough.
+
+The recovery record is only discarded when the buffer is genuinely clean after
+the epoch is applied: text typed during the write is not on disk, and removing
+its only other copy would turn a successful save into a new window in which a
+crash loses the newer edits.
+
+Save All and Quit All use the same worker. Both were already written as
+re-scannable steps — `resume_quit_all` re-reads the modified set on every call —
+so a batch that spans several worker writes needs a counter for the summary and
+one line in the completion handler, not a new state machine. A failed write ends
+the batch: continuing would report the rest as saved after a failure the user has
+to deal with first.
+
+Save As and the overwrite after a conflict prompt stay synchronous. Each is
+followed immediately by state that depends on the result — a path adoption, a
+watcher rebinding — and threading that through the completion handler would mean
+moving the batch machinery off the call stack for no responsiveness the user
+asked for.
+
+Memory is unchanged by any of this, and that is worth stating plainly: the write
+already materialises the whole text as a `String` and then as encoded bytes, so
+peak usage is about twice the file size. The worker moves that cost off the
+input thread; it does not remove it.
 
 ### Watching a file that someone else is writing
 
@@ -181,8 +257,18 @@ What a change means is decided in `app::watch`, not in the watcher:
   keeping the caret's line and column and the scroll position;
 - a buffer with unsaved changes is **flagged, never reloaded**. Those edits are
   the only copy of themselves. The status bar carries `⚠ changed on disk` and
-  the existing save-time confirmation offers the choice;
-- a file that is deleted is flagged the same way, and the text stays.
+  the save-time confirmation offers `Overwrite`, `Reload from disk`, `Compare`
+  and `Cancel` (Cancel selected);
+- a file that is deleted is flagged the same way, and the text stays. A normal
+  save cannot silently recreate it: Overwrite publishes a new file only if the
+  path is still absent, and a file that reappears aborts the overwrite policy.
+
+`Compare` loads a point-in-time disk snapshot through the normal decoder
+(encoding/EOL included) and records the same mtime/length baseline, or creates
+an explicitly labelled empty document when the file is missing. It opens the existing read-only diff view and never reloads or mutates
+either side. Its snapshot is an ephemeral buffer removed when the view closes;
+the original dirty buffer and any pending quit decision remain untouched, so a
+save/quit must be retried after the comparison.
 
 Every branch records the new metadata as it goes, so the watcher's own view of
 a save the editor just performed compares equal and produces no reload. The
@@ -244,6 +330,16 @@ builds the rope, then sends a finished `Document` through the job channel;
 `App::install` puts it in place. Building the rope on the UI thread instead —
 which is what used to happen — cost 0.7 s of frozen window on a 2 GB file, in
 the very frame the loader was meant to be covering.
+
+Loads share one process-wide pool of four workers rather than one thread per
+path, so a session that opens many files at once queues them instead of starting
+a reader per file. Requests are independent: each carries its own id, a failure
+is reported against that id and does not abort the others, and opening the same
+path while it is in flight joins the existing load instead of reading it twice.
+The panel tracks the newest request; older loads still install when they land.
+Cursor positions from a restored session are attached to the specific request,
+so a slow file gets its cursor when it arrives rather than accidentally
+receiving another file's.
 
 **The percentage is measured, not modelled.** `filesystem::load_with` reports
 bytes as the read loop runs, and the count is published through an
@@ -482,43 +578,130 @@ screenful of any real file. The status bar names the result — `Spaces: 2`,
 `Tabs` — because a detected style can disagree with the settings, and that is
 the only place which one is in force is visible.
 
-### Crash recovery is a snapshot, not a journal
+### Crash recovery is versioned and per-process
 
 Atomic saves protect the file being written. They do nothing for changes that
 were never written, and that is the failure an editor cannot apologise for — so
-every modified buffer is copied into a snapshot under the data directory
-(`recovery/recovery`), a second and a half after the change that made it dirty.
+every modified buffer is published into a private recovery session under the
+data directory (`<data-dir>/recovery-v2`), a second and a half after the change
+that made it dirty.
 
 Three decisions carry it:
 
-- **A clean exit deletes the snapshot.** By then the user has been asked whether
-  to save, and a "discard" that quietly keeps a copy is a lie. What survives is
-  exactly the exit that had no chance to ask: a crash, a `kill`, a terminal that
-  went away. A panic unwinds out of the event loop, so `shutdown` never runs and
-  the snapshot stays — which is the right bias.
-- **The write is debounced, not per keystroke.** Copying eight megabytes on
-  every character would be felt; copying it once the typing stops is not. The
-  event loop calls `maybe_snapshot` every iteration, and a fingerprint of
-  `(id, revision, dirty)` per buffer says whether anything actually changed —
-  no hook on each of the paths that can dirty a buffer.
-- **A record the disk has overtaken is skipped.** Each record carries the file's
-  mtime and length as they were when the buffer was loaded or saved. If either
-  has moved, the file was written after the snapshot was taken: the disk holds
-  everything the record knows, and applying it would go backwards.
+- **A clean exit removes only this App's session.** By then the user has been
+  asked whether to save, and a "discard" that quietly keeps a copy is a lie. What
+  survives is exactly the exit that had no chance to ask: a crash, a `kill`, a
+  terminal that went away, or an event-loop I/O error. Dropping an `App` and the
+  event-poll error path both stop the worker but leave the namespace.
+- **The write is debounced, asynchronous and bounded.** The event loop calls
+  `maybe_snapshot`, which compares a per-buffer fingerprint covering revision,
+  dirty state, path, cursor, disk baseline and format, then freezes an O(1)
+  document snapshot. One named worker expands and writes the text off the UI
+  thread. At most one pending full text per buffer is kept; a newer request
+  replaces the older one, and stale generations are skipped. There is no
+  unbounded thread or full-text queue, and no 8 MiB exclusion.
+- **A restored record carries the baseline it was based on.** A recovered buffer
+  is dirty even when the disk has changed or disappeared; its saved baseline is
+  the record's mtime/length, so the existing Save conflict flow asks before
+  overwriting a newer disk version. The recovered text is never silently
+  discarded, and encoding, EOL, BOM and cursor are restored with it.
 
-Recovery writes the state straight back before returning. Between reading the
-snapshot and the first timer-driven write, the recovered buffers exist only in
-memory — and `--smoke` exits without ever reaching the event loop, so it would
-otherwise read the snapshot, apply it, and drop it on the floor. Writing back is
-atomic, so the old file is replaced in one step rather than cleared and
-rewritten.
+`snapshot_now` remains the explicit test/checkpoint path: it queues the current
+state, waits for the worker acknowledgement, and surfaces worker failures as
+messages.
 
-Buffers over `recovery::LIMIT` (8 MiB) are not copied — rewriting a hundred
-megabytes every couple of seconds would be a stutter — but the record keeps the
-path and says so, and the startup message names the file rather than silently
-dropping it. The format is length-prefixed (`flags line col mtime len path_len
-text_len`, then the bytes) so a path with a tab or a newline cannot be misread,
-and a truncated file yields the records that were complete.
+#### Recovery v2: isolated per-process storage
+
+The legacy v1 snapshot is one file per data directory, so two live editors
+overwrite each other and nothing can say which one still owns the file. The App
+production path now uses the v2 store; the v1 codec and reader remain as
+migration fixtures and are not deleted.
+
+The v2 root is private (`0700`) and contains one directory per session, a
+`.quarantine` namespace, and nothing shared. The App uses
+`<data-dir>/recovery-v2`, leaving the legacy
+`<data-dir>/recovery/recovery` file untouched:
+
+```text
+<root>/
+  .quarantine/<unique>/payload
+  s-<pid>-<time>-<counter>/
+    lock
+    manifest
+    records/<16-hex-buffer-id>.rec
+```
+
+- **Session identity.** The directory name is generated from the process id, the
+  current time and an atomic counter, and created exclusively. Names are
+  validated as ASCII alphanumerics and `-`/`_` on discovery, so `.`, `..`,
+  separators and control bytes cannot become paths.
+- **Liveness is the lock.** The session holds an exclusive non-blocking `flock`
+  on `lock` for its whole life. The lock file is created under a unique temp
+  name, locked, then renamed into place, so a visible `lock` is already held.
+  Discovery tries the lock: busy means active and is skipped without touching or
+  reporting it; acquirable means orphan. Heartbeats and PIDs are informational
+  only and never classify liveness. Non-Unix discovery returns an explicit
+  `Unsupported` error rather than falling back to PID checks.
+- **Records are independent.** `manifest` carries schema, session id, creation
+  time, process id and heartbeat. Each record file carries its own magic,
+  schema version, checksum, buffer identity, generation, original path, dirty
+  state, cursor, disk mtime/length baseline, encoding, EOL, BOM and text. The
+  manifest never lists records, so an old manifest plus a newly published record
+  decodes. V2 has no 8 MiB exclusion.
+- **Replacement is atomic.** Every manifest and record is written to a unique
+  same-directory temp (`0600`), flushed, fsynced, renamed, then the directory is
+  synced. A failed replacement leaves the previous valid file. Directory-sync
+  failures are reported even after the rename.
+- **Discovery reports, then quarantines.** Invalid orphan manifests, records,
+  unknown schema versions and leftover record temps in the writer's exact
+  `.<16-hex>.rec.tmp-*` shape become structured `Issue`s. Invalid data is renamed
+  into a fresh `.quarantine` directory, never deleted in place; valid sessions and
+  valid records in the same session survive. A session that cannot be locked is
+  never quarantined or consumed.
+- **Consumption is explicit and identity-checked.** `Root::consume_orphan`
+  reacquires the named lock non-blockingly. `Busy` means a live process still
+  owns the namespace and nothing is removed; `Vanished` means it is already
+  gone. Otherwise the manifest is re-read and must name the same session and
+  carry exactly the same creation time; a mismatch, corruption or lock that
+  disappeared during the check is refused without deleting anything. Only then
+  is that namespace removed while the lock is held. Publish replacement records
+  before consuming: a crash before the consume may leave the orphan to be
+  adopted twice, but it cannot lose published records. Partial removal and
+  directory-sync failures are returned as errors, not reported as success.
+- **Cleanup is owned and narrow.** Only `Session::shutdown` removes a namespace,
+  only while its lock is held, and only after the user reached a clean exit.
+  `consume_orphan` is the explicit adoption path for a discovered orphan. Both
+  are idempotent, report partial failures, and never use PID existence. Dropping
+  or crashing a session releases the lock and deliberately leaves the records for
+  discovery. There is no v2 equivalent of the global `clear`.
+
+The App creates exactly one locked session lazily when persistence is on. Each
+dirty buffer is keyed by `doc.id()` and published with a monotonically increasing
+generation; saving, reloading or closing the tab queues a per-buffer removal.
+Closing a tab therefore supersedes any older pending publication, and a record
+is never removed by another session.
+
+At startup the App discovers orphans while its own lock excludes the live
+session. Sessions are considered newest-first: for each orphan it adopts the
+records into buffers, publishes the replacements into the live session durably,
+and only then calls `consume_orphan`. `Busy` leaves the session alone;
+`Vanished` is success; consume errors are shown and leave the data in place.
+Identical records already adopted in this start are deduped and their older
+session consumed; a conflicting older version is left intact with a visible
+warning. A crash between publish and consume can leave an older namespace to be
+adopted again, but cannot lose a published record. Quarantine and discovery
+issues are logged and surfaced in the status messages.
+
+A successful shutdown drains and joins the worker first, then removes the
+session without queueing discarded/saved state again. A forced or aborted
+shutdown queues the current in-memory state before draining, so an edit inside
+the debounce window is kept, then leaves the namespace for the next start.
+Worker publish/remove failures are retried a bounded three times and reported
+through the normal message channel; a missing or disconnected worker is surfaced
+through the same App error path and through shutdown diagnostics. The previous
+atomic record stays valid until a replacement succeeds.
+
+The legacy v1 file remains readable and is not deleted by any v2 operation.
 
 ### Panes are views, not buffers
 
@@ -634,6 +817,15 @@ caret goes on `Ctrl+End`. Comparing that line would make `abc` and `abc\n`
 different and would draw a phantom last row on every file in the world, so
 `diff::content_lines` is what both the engine and the gutters count.
 
+**The comparison is read-only.** Changing one side would make the two panes
+describe different points in time, and a save or reload would silently replace
+the text the user is comparing against. So the view owns the keys it needs
+(next/previous change, close) plus the ordinary non-mutating commands, and every
+command that could edit, save, close a compared buffer or open another file in
+its place is refused with a message naming the way out. External changes are
+flagged on the buffer rather than reloaded while the view is open; closing it
+lets the normal reconciliation run.
+
 ### Word wrap is one function, and everyone calls it
 
 Wrapping looks like a rendering detail and is not: the renderer decides where a
@@ -704,6 +896,56 @@ The heading itself is a rule with the name painted over it, in the panel's own
 background is not a separator, which is the same lesson the indent guides
 taught. `tests/palette.rs` asserts the distance rather than trusting the eye.
 
+### The file finder is bounded and says so
+
+The index is built on a worker thread, so the palette opens before it is ready.
+An empty list would be indistinguishable from an empty project, so the list says
+"Indexing files…" until the result lands; it also does not rebuild the index on
+every open.
+
+The walk starts at `files.find_root` when set (relative to the file or cwd) and
+stops at `files.find_files`, default 50 000. The cap is a latency budget for
+typing, not a claim about the project: when the index reaches it the last row
+says so, and `tests/palette.rs` checks the text. Ranking asks the scorer for a
+borrowed key instead of cloning every path, selects the top `PALETTE_LIMIT` in
+linear time, and sorts only those rows — the cost per keystroke is bounded by
+the candidate count, not by sorting the whole index.
+
+Recent files head the list while browsing and are removed from the index section
+below them, so a path cannot appear twice. Recents may live outside the indexed
+root, which is why they are stored as full paths.
+
+Ignore files are handled by the `ignore` crate, the walker ripgrep uses: nested
+`.gitignore` files, negation patterns and directory rules all behave the way the
+project's own tooling says they should. Only the project's rules are read — the
+user's global gitignore and `.git/info/exclude` describe a machine or a scratch
+list, not this tree — and `require_git(false)` makes a `.gitignore` apply even
+when the directory is not a repository. `files.respect_gitignore = false` turns
+the engine off, which leaves the fixed skip list: a fallback for hidden
+VCS directories and common build/vendor trees (`node_modules`, `target`,
+`dist`, `.venv`, …), and the cap notice above: this keeps the walk predictable
+without pulling in a pattern-matching dependency, but a project that ignores
+generated files outside those names sees them in the finder.
+
+### Syntax state is cached per line, with a bounded cold path
+
+The lexer is line-oriented but a few constructs carry state across lines —
+block comments, Python triple-quoted strings, Markdown fences. `StateCache`
+stores the state at the end of each line, so rendering line *n* normally costs
+one line's lex.
+
+An edit invalidates from the first changed line onwards, not just that line: a
+deleted terminator can move a multiline construct's end upwards, so later cached
+states describe text that no longer exists. Truncating forces the next access to
+lex the new text instead of returning the old state.
+
+A jump to a line far beyond the cache (for example `Ctrl+End` on a huge file)
+could otherwise lex every preceding line on the render thread. Past
+`MAX_COLD_CATCHUP` (2 048 lines) the cache starts a new window there and highlights
+from a normal state; scrolling back through the construct re-lexes it with the
+real state. The approximate window is bounded and cheap, where whole-file lexing
+on the frame is neither.
+
 ### Overlays and the borrow checker
 
 Modal input needs `&mut App` and the overlay state at the same time. Rather than
@@ -723,11 +965,31 @@ must wipe before it draws.
 
 ### Terminal lifecycle
 
-`TerminalGuard` is a RAII guard: raw mode, alternate screen, bracketed paste and
-(optionally) the Kitty keyboard protocol are enabled in `enter` and restored in
-`Drop`. A panic hook restores the terminal *before* the panic message prints, and
-`signal-hook` handlers do the same for `SIGTERM`, `SIGINT`, `SIGHUP` and
-`SIGQUIT`. A crash therefore never leaves the user with a broken shell.
+`TerminalGuard` owns every mode Vibe acquires. Setup is staged — raw mode,
+alternate screen, bracketed paste, mouse, Kitty keyboard protocol — and each
+stage is published only after its syscall succeeds. A later setup failure rolls
+back exactly the stages that were acquired, in reverse order, so a partial
+startup never escapes.
+
+Restoration has one owner. `restore_terminal` atomically claims the published
+stages; the first caller writes the teardown sequences and every later caller
+(normal `Drop`, the panic hook, the signal watcher, the event-loop bridge) is a
+no-op. A panic hook restores *before* the panic message prints, so release
+builds that abort still leave a usable shell.
+
+`SIGTERM`, `SIGINT`, `SIGHUP` and `SIGQUIT` are installed before any mode
+changes. The handler only records the signal and writes one byte to a
+self-pipe; both are async-signal-safe. A normal watcher thread does the actual
+restoration and exits with `128 + signal`.
+
+When `App::run` is active it registers as a signal consumer
+(`SignalBridge`). The watcher then records the signal and waits a bounded grace
+period instead of racing the loop to `_exit`. The loop takes the signal at the
+top of the next frame, marks the exit as abnormal (`recovery_abort`), queues and
+drains the final recovery state without removing the namespace, and returns
+`Error::Signal`. `main` restores the terminal and exits with `128 + signal`. If
+the loop is not running or does not respond, the watcher falls back to its own
+restore-and-exit path.
 
 Keyboard enhancement is negotiated by *name* (`$TERM`, `$TERM_PROGRAM`,
 `$KITTY_WINDOW_ID`, `$WEZTERM_PANE`) rather than by probing, because crossterm's
@@ -786,7 +1048,7 @@ observes a swallowed key — by pressing it and watching nothing change.
 | Features | `tests/features.rs`: reload (and the confirmation that guards it), recents, session restore, binary refusal, a key override, quick open, trim, regex backreferences, whole-word, UTF-16 and CR round trips, the display toggles, a colour override and the document statistics |
 | Indentation | `tests/indent.rs`: a two-space file indents by two and a tab file by a tab, the file beats the settings, a new buffer uses them, `detect_indent = false` turns it off, a file with no indentation falls back, the status bar names the style, Enter and the pair expansion use the file's width, dedent removes one of its levels, two buffers in one session keep their own styles, and the `Ctrl+Shift+I` menu opens on the current style, offers tabs and the three common widths, sends "Other width…" to the width prompt, refuses a bad width without closing, and cancels on Esc |
 | Typing | `tests/autopair.rs`: every bracket pairs with the caret inside, a closer is stepped over rather than doubled, a selection is surrounded and stays selected (so it can be surrounded again), backspace removes an empty pair whole, Enter opens a bracket pair onto three lines (and does not touch a quote), quotes stay punctuation after a word or `&`, a paste is never completed, one undo removes a pair, `Ctrl+Shift+A` turns the rules off and on, and each of these holds at every caret |
-| Recovery | `tests/recovery.rs`: an unsaved buffer survives a crash with its text and cursor, a clean exit discards the snapshot, a saved buffer is not recovered, an untitled buffer comes back untitled, a file written after the snapshot wins over the copy, a snapshot is applied once, and nothing is written without persistence |
+| Recovery | `tests/recovery.rs`: an App crash and an actual child-process crash both recover unsaved text and cursor; a clean exit removes only the live session; a saved buffer is not recovered; untitled and named buffers come back; external changes and deleted files are recovered dirty with a conflict instead of being discarded; UTF-16LE/BE with BOM and CRLF, >8 MiB text, two Apps in one root, saving/closing one buffer removing only its record, orphan adoption publishing before consume, active foreign sessions left alone, repeated adoption not duplicating a tab, dirty shutdown retaining, and quarantined data reported visibly. `src/app/recovery.rs` unit tests cover retry-with-previous-record, latest edits winning, and fingerprint coverage. `tests/recovery_isolation.rs` covers the storage layer: locks, consume identity, quarantine, modes, temp shapes, non-UTF-8 paths, and v1 data untouched |
 | Panes | `tests/split.rs`: two panes of equal width with a divider between them, one buffer at two scroll positions, an edit visible in both panes, two buffers in two panes, click-to-focus, closing a pane and the refusal to close the last one, a closed buffer leaving no dangling pane index, and a split refused when the panes would be too narrow |
 | Drawing styles | `tests/ui_style.rs`: both styles render the same words, the pixel style frames panels in hairlines where the block style boxes them, a title breaks its own rule, no row is spent on a border and no bar is underlined, and the toggle is announced |
 | Invariants | `tests/property.rs` with proptest: undo symmetry, cursor bounds (with and without wrapping), search range validity, wrap partitioning and round trips, save/load round trips |

@@ -6,6 +6,7 @@ mod common;
 use common::*;
 use crossterm::event::{KeyCode, KeyModifiers};
 use vibe::commands::Command;
+use vibe::filesystem::SaveFailureStage;
 
 #[test]
 fn multiple_buffers_can_be_switched() {
@@ -366,7 +367,8 @@ fn external_modification_is_detected_before_overwriting() {
         "nothing was written before the user chose"
     );
 
-    // Left, Left from "Cancel" lands on "Overwrite", then Enter.
+    // Left three times from "Cancel" lands on "Overwrite", then Enter.
+    plain(&mut app, KeyCode::Left);
     plain(&mut app, KeyCode::Left);
     plain(&mut app, KeyCode::Left);
     plain(&mut app, KeyCode::Enter);
@@ -456,32 +458,15 @@ fn paste_event_inserts_multiline_text() {
 #[test]
 fn a_failed_save_keeps_the_buffer_dirty_and_reports_the_error() {
     let scratch = Scratch::new();
-    let dir = scratch.path().join("locked");
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("notes.txt");
-    std::fs::write(&path, "original\n").unwrap();
+    let path = scratch.file("notes.txt", "original\n");
 
     let mut app = editor(scratch.path());
     open(&mut app, &path);
     ctrl(&mut app, KeyCode::End);
     type_str(&mut app, " more");
 
-    // Make the directory unwritable: the atomic save needs to create a temp
-    // file next to the target.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
-    }
-
+    app.inject_save_failure(SaveFailureStage::Write);
     ctrl(&mut app, 's');
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // Restore permissions before asserting so the temp dir can be cleaned up.
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
 
     assert!(
         modified(&app),
@@ -499,40 +484,30 @@ fn a_failed_save_keeps_the_buffer_dirty_and_reports_the_error() {
 #[test]
 fn quitting_refuses_to_discard_when_saving_fails() {
     let scratch = Scratch::new();
-    let dir = scratch.path().join("locked2");
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("notes.txt");
-    std::fs::write(&path, "keep me\n").unwrap();
+    let path = scratch.file("notes.txt", "keep me\n");
 
     let mut app = editor(scratch.path());
     open(&mut app, &path);
     ctrl(&mut app, KeyCode::End);
     type_str(&mut app, "!");
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
-    }
-
+    app.inject_save_failure(SaveFailureStage::Write);
     ctrl(&mut app, 'q');
     // Left twice: "Save all and quit", then Enter.
     plain(&mut app, KeyCode::Left);
     plain(&mut app, KeyCode::Left);
     plain(&mut app, KeyCode::Enter);
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
-
     assert!(
         app.running,
         "the editor must stay open when it could not save"
     );
     assert_eq!(text(&app), "keep me\n!", "the work is still in the buffer");
-    assert_eq!(app.last_level(), Some(vibe::ui::Level::Warn));
+    assert_eq!(
+        app.last_level(),
+        Some(vibe::ui::Level::Error),
+        "the original save error is kept, not replaced by a generic warning"
+    );
 }
 
 #[test]

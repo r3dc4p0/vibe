@@ -6,7 +6,7 @@ A command you never bind is still reachable: open the palette and type its name.
 A command whose chord the terminal keeps is reachable with `Ctrl+K` and the key
 it already had — see [the key bindings](keybindings.md#when-a-key-does-nothing-ctrlk).
 
-This page lists all 71 commands in the editor, grouped the way the palette
+This page lists all 74 commands in the editor, grouped the way the palette
 groups them, with the keys each one has by default.
 
 ```sh
@@ -23,8 +23,8 @@ before concluding that a key does nothing.
 | [Editing](#editing) | 21 |
 | [Navigation](#navigation) | 3 |
 | [Search](#search) | 7 |
-| [View and appearance](#view-and-appearance) | 24 |
-| [Help](#help) | 3 |
+| [View and appearance](#view-and-appearance) | 25 |
+| [Help](#help) | 5 |
 
 ## Files
 
@@ -124,6 +124,7 @@ What is on screen rather than what is in the file — none of these mark a buffe
 | Toggle Fold | `view.toggleFold` | `Alt+F` |
 | Fold All | `view.foldAll` | `Ctrl+Shift+F` |
 | Unfold All | `view.unfoldAll` | `Ctrl+Shift+E` |
+| Toggle Bookmark on This Line | `view.toggleBookmark` | — |
 | Toggle Bookmark Panel | `view.toggleBookmarkPanel` | `Ctrl+Shift+B` |
 | Focus Bookmark Panel | `view.focusBookmarkPanel` | `Ctrl+Alt+B` |
 | Word Count | `view.wordCount` | `Ctrl+Shift+W` |
@@ -137,12 +138,14 @@ Generated from the live keymap, so they are never stale.
 | --- | --- | --- |
 | Keyboard Shortcuts | `help.show` | `F1` |
 | Which Keys Reach Vibe | `help.keyReport` | `F2` |
+| Show Messages | `help.messages` | — |
+| Recover Unsaved Work… | `help.recovery` | — |
 | Command Palette… | `help.commandPalette` | `Ctrl+Shift+P` |
 
 ## Commands with no default binding
 
 A command marked `—` has no entry in the keymap; it is not unreachable. Several
-of the 17 are already reached from where they make sense — `Tab` and
+of these are already reached from where they make sense — `Tab` and
 `Shift+Tab` indent and outdent without a chord, Replace and Replace All live in
 the replace bar, and `]`/`[` step through a diff only while the diff is open,
 because binding them globally would take away two characters you type. The rest

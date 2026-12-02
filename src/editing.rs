@@ -52,6 +52,62 @@ pub fn selected_lines(doc: &Document) -> Range<usize> {
     first.min(last)..last.max(first) + 1
 }
 
+/// The lines one caret acts on: its selection's lines, or its own line.
+///
+/// The same rule as [`selected_lines`], applied to a caret that is not the
+/// primary one — a secondary caret can carry its own selection.
+fn caret_lines(doc: &Document, caret: Caret) -> Range<usize> {
+    let storage = doc.storage();
+    let (lo, hi, has_selection) = match caret.selection() {
+        Some(sel) => (sel.start, sel.end, true),
+        None => (caret.pos, caret.pos, false),
+    };
+    let len = doc.len_chars();
+    let first = storage.line_of_char(lo.min(len));
+    let mut last = storage.line_of_char(hi.min(len));
+    if has_selection && last > first && hi == storage.line_start(last) {
+        last -= 1;
+    }
+    first.min(last)..last.max(first) + 1
+}
+
+/// The line ranges every caret acts on, with overlapping or adjacent ranges
+/// merged.
+///
+/// Merging is what makes the commands predictable at multiple carets: two carets
+/// on neighbouring lines move as one block, exactly as a two-line selection
+/// would, instead of the two swaps colliding halfway through.
+fn caret_blocks(doc: &Document) -> Vec<Range<usize>> {
+    let mut blocks: Vec<Range<usize>> = doc
+        .carets()
+        .into_iter()
+        .map(|caret| caret_lines(doc, caret))
+        .collect();
+    blocks.sort_by_key(|r| (r.start, r.end));
+    let mut out: Vec<Range<usize>> = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        match out.last_mut() {
+            Some(prev) if block.start <= prev.end => prev.end = prev.end.max(block.end),
+            _ => out.push(block),
+        }
+    }
+    out
+}
+
+/// Index of the block that holds the primary caret, if any.
+fn primary_block(doc: &Document, blocks: &[Range<usize>]) -> Option<usize> {
+    let lines = caret_lines(doc, doc.primary_caret());
+    blocks.iter().position(|b| b.contains(&lines.start))
+}
+
+/// The first caret on `line`, and its column within it.
+fn caret_on_line(doc: &Document, line: usize) -> Option<usize> {
+    doc.carets().into_iter().find_map(|caret| {
+        let lines = caret_lines(doc, caret);
+        (lines.start == line && lines.end == line + 1).then_some(caret.pos)
+    })
+}
+
 /// Character index just past the content of `line` (excluding the newline).
 pub fn line_end(doc: &Document, line: usize) -> usize {
     let start = doc.storage().line_start(line);
@@ -84,6 +140,9 @@ pub fn line_end_with_newline(doc: &Document, line: usize) -> usize {
 
 /// Duplicate the current line or selected block below itself.
 pub fn duplicate_lines(doc: &mut Document) -> bool {
+    if doc.has_multiple_carets() {
+        return duplicate_lines_multi(doc);
+    }
     let lines = selected_lines(doc);
     let block: Vec<String> = (lines.start..lines.end).map(|l| doc.line_text(l)).collect();
     if block.is_empty() {
@@ -106,6 +165,9 @@ pub fn duplicate_lines(doc: &mut Document) -> bool {
 pub fn delete_lines(doc: &mut Document) -> bool {
     if doc.len_chars() == 0 {
         return false;
+    }
+    if doc.has_multiple_carets() {
+        return delete_lines_multi(doc);
     }
     let lines = selected_lines(doc);
     let start = doc.storage().line_start(lines.start);
@@ -130,6 +192,9 @@ pub fn delete_lines(doc: &mut Document) -> bool {
 
 /// Move the current line or selected block up or down by one line.
 pub fn move_lines(doc: &mut Document, up: bool) -> bool {
+    if doc.has_multiple_carets() {
+        return move_lines_multi(doc, up);
+    }
     let lines = selected_lines(doc);
     let last_line = doc.line_count().saturating_sub(1);
     if up && lines.start == 0 {
@@ -205,6 +270,9 @@ pub fn toggle_comment(doc: &mut Document) -> bool {
     let Some(marker) = line_comment(doc.language()) else {
         return false;
     };
+    if doc.has_multiple_carets() {
+        return toggle_comment_multi(doc, marker);
+    }
     let lines = selected_lines(doc);
     let had_selection = doc.has_selection();
 
@@ -256,8 +324,312 @@ pub fn toggle_comment(doc: &mut Document) -> bool {
     changed
 }
 
+/// Duplicate every caret's line block below itself.
+fn duplicate_lines_multi(doc: &mut Document) -> bool {
+    let blocks = caret_blocks(doc);
+    let primary = primary_block(doc, &blocks);
+    let storage_line_start = |line: usize| doc.storage().line_start(line);
+    let mut edits = Vec::new();
+    for (index, block) in blocks.iter().enumerate() {
+        let block_text: Vec<String> = (block.start..block.end).map(|l| doc.line_text(l)).collect();
+        if block_text.is_empty() {
+            continue;
+        }
+        let joined = block_text.join("\n");
+        let caret = doc.carets().into_iter().find(|caret| {
+            let lines = caret_lines(doc, *caret);
+            lines.start >= block.start && lines.end <= block.end
+        });
+        let column = caret.map_or(0, |caret| {
+            let line = doc.storage().line_of_char(caret.pos);
+            caret.pos.saturating_sub(storage_line_start(line))
+        });
+        let insert_at = line_end(doc, block.end - 1);
+        let payload = format!("\n{joined}");
+        // The caret lands on the copy at the same column, which is what makes
+        // "duplicate, then type" work without a second keystroke.
+        let back = joined.chars().count().saturating_sub(column);
+        edits.push(
+            CaretEdit::new(
+                insert_at..insert_at,
+                payload,
+                index == primary.unwrap_or(usize::MAX),
+            )
+            .leaving_caret_back(back),
+        );
+    }
+    if edits.is_empty() {
+        return false;
+    }
+    doc.apply_caret_edits(edits, TxKind::Other)
+}
+
+/// Delete every caret's line block.
+fn delete_lines_multi(doc: &mut Document) -> bool {
+    let blocks = caret_blocks(doc);
+    let primary = primary_block(doc, &blocks);
+    let len = doc.len_chars();
+    let last_line = doc.line_count().saturating_sub(1);
+    let mut edits = Vec::new();
+    for (index, block) in blocks.iter().enumerate() {
+        let start = doc.storage().line_start(block.start);
+        let end = line_end(doc, block.end - 1);
+        let (from, to) = if end < len {
+            (start, end + 1)
+        } else if block.end - 1 == last_line && start > 0 {
+            // The last line has no trailing break: take the preceding one so the
+            // document does not keep a blank line where the text used to be.
+            (start - 1, end)
+        } else if start == end {
+            continue;
+        } else {
+            (start, end)
+        };
+        edits.push(CaretEdit::delete(from..to, Some(index) == primary));
+    }
+    if edits.is_empty() {
+        return false;
+    }
+    doc.apply_caret_edits(edits, TxKind::Other)
+}
+
+/// Move every caret's line block up or down by one line.
+///
+/// Adjacent blocks were merged by [`caret_blocks`], so a block never moves into
+/// another one and the result does not depend on the order the blocks are
+/// processed in.
+fn move_lines_multi(doc: &mut Document, up: bool) -> bool {
+    let blocks = caret_blocks(doc);
+    let last_line = doc.line_count().saturating_sub(1);
+    if up && blocks.first().map(|b| b.start) == Some(0) {
+        return false;
+    }
+    if !up && blocks.last().map(|b| b.end - 1) == Some(last_line) {
+        return false;
+    }
+    let primary = primary_block(doc, &blocks);
+    let mut edits = Vec::new();
+    for (index, block) in blocks.iter().enumerate() {
+        let (region_start, region_end) = if up {
+            (
+                doc.storage().line_start(block.start - 1),
+                line_end_with_newline(doc, block.end - 1),
+            )
+        } else {
+            (
+                doc.storage().line_start(block.start),
+                line_end_with_newline(doc, block.end),
+            )
+        };
+        let region = doc.storage().slice_chars(region_start, region_end);
+        let had_trailing_newline = region.ends_with('\n');
+        let body = region.strip_suffix('\n').unwrap_or(&region);
+        let parts: Vec<&str> = body.split('\n').collect();
+        let rebuilt = if up {
+            let mut moved: Vec<&str> = parts[1..].to_vec();
+            moved.push(parts[0]);
+            moved.join("\n")
+        } else {
+            if parts.len() < 2 {
+                continue;
+            }
+            let n = parts.len();
+            let mut moved: Vec<&str> = Vec::with_capacity(n);
+            moved.push(parts[n - 1]);
+            moved.extend_from_slice(&parts[..n - 1]);
+            moved.join("\n")
+        };
+        let inserted = if had_trailing_newline {
+            format!("{rebuilt}\n")
+        } else {
+            rebuilt
+        };
+        if inserted == region {
+            continue;
+        }
+        let caret = doc.carets().into_iter().find(|caret| {
+            let lines = caret_lines(doc, *caret);
+            lines.start >= block.start && lines.end <= block.end
+        });
+        let rel = caret.map_or(0, |caret| {
+            caret
+                .pos
+                .saturating_sub(doc.storage().line_start(block.start))
+        });
+        // Where the block starts inside the rebuilt region: after the line it
+        // swapped with when moving down.
+        let offset = if up {
+            rel
+        } else {
+            parts[parts.len() - 1].chars().count() + 1 + rel
+        };
+        let back = inserted.chars().count().saturating_sub(offset);
+        edits.push(
+            CaretEdit::new(region_start..region_end, inserted, Some(index) == primary)
+                .leaving_caret_back(back),
+        );
+    }
+    if edits.is_empty() {
+        return false;
+    }
+    doc.apply_caret_edits(edits, TxKind::Other)
+}
+
+/// Comment or uncomment every caret's line block, all in the same direction.
+///
+/// The whole set is commented or uncommented together: with two carets, one on a
+/// commented line and one on a bare line, "toggle" has to mean one thing. The
+/// rule is the single-caret rule extended to the union of the blocks.
+fn toggle_comment_multi(doc: &mut Document, marker: &str) -> bool {
+    let blocks = caret_blocks(doc);
+    let mut lines: Vec<usize> = blocks.iter().flat_map(|b| b.start..b.end).collect();
+    lines.dedup();
+
+    let mut all_commented = true;
+    let mut any_content = false;
+    for &line in &lines {
+        let text = doc.line_text(line);
+        if text.trim().is_empty() {
+            continue;
+        }
+        any_content = true;
+        if !text.trim_start().starts_with(marker) {
+            all_commented = false;
+            break;
+        }
+    }
+    if !any_content {
+        return false;
+    }
+
+    let primary_lines = caret_lines(doc, doc.primary_caret());
+    let marker_len = marker.chars().count();
+    let mut edits = Vec::new();
+    for &line in &lines {
+        let text = doc.line_text(line);
+        if text.trim().is_empty() {
+            continue;
+        }
+        let indent = text.chars().count() - text.trim_start().chars().count();
+        let line_start = doc.storage().line_start(line);
+        let marker_at = line_start + indent;
+        let is_primary = primary_lines.contains(&line);
+        // How many characters the marker plus its optional space occupy here.
+        let strip = if all_commented {
+            let rest = doc
+                .storage()
+                .slice_chars(marker_at, line_start + text.chars().count());
+            marker_len + usize::from(rest.chars().nth(marker_len) == Some(' '))
+        } else {
+            0
+        };
+
+        match caret_on_line(doc, line) {
+            // Replace the prefix up to the caret, so the caret keeps its column:
+            // the edit ends where the caret is, and the caret sits at the end of
+            // what the edit inserted.
+            Some(pos) if pos >= marker_at && (!all_commented || pos >= marker_at + strip) => {
+                let slice = doc.storage().slice_chars(marker_at, pos);
+                let replacement = if all_commented {
+                    slice.chars().skip(strip).collect::<String>()
+                } else {
+                    format!("{marker} {slice}")
+                };
+                edits.push(CaretEdit::new(marker_at..pos, replacement, is_primary));
+            }
+            _ => {
+                // No caret on this line, or one that sits inside the marker
+                // itself: change the line and leave the caret alone rather than
+                // moving it somewhere surprising.
+                let edit = if all_commented {
+                    CaretEdit::delete(marker_at..marker_at + strip, false)
+                } else {
+                    CaretEdit::insert(marker_at, format!("{marker} "), false)
+                };
+                edits.push(edit.text_only());
+            }
+        }
+    }
+    if edits.is_empty() {
+        return false;
+    }
+    doc.apply_caret_edits(edits, TxKind::Other)
+}
+
+/// Indent every caret's line block by one unit.
+fn indent_multi(doc: &mut Document, unit: &str) -> bool {
+    let blocks = caret_blocks(doc);
+    let primary_lines = caret_lines(doc, doc.primary_caret());
+    let mut edits = Vec::new();
+    for block in &blocks {
+        for line in block.clone() {
+            let start = doc.storage().line_start(line);
+            let is_primary = primary_lines.contains(&line);
+            match caret_on_line(doc, line) {
+                Some(pos) if pos >= start => {
+                    let slice = doc.storage().slice_chars(start, pos);
+                    edits.push(CaretEdit::new(
+                        start..pos,
+                        format!("{unit}{slice}"),
+                        is_primary,
+                    ));
+                }
+                _ => edits.push(CaretEdit::insert(start, unit.to_string(), false).text_only()),
+            }
+        }
+    }
+    if edits.is_empty() {
+        return false;
+    }
+    doc.apply_caret_edits(edits, TxKind::Other)
+}
+
+/// Remove one indent level from every caret's line block.
+fn dedent_multi(doc: &mut Document, tab_width: usize) -> bool {
+    let blocks = caret_blocks(doc);
+    let primary_lines = caret_lines(doc, doc.primary_caret());
+    let mut edits = Vec::new();
+    for block in &blocks {
+        for line in block.clone() {
+            let text = doc.line_text(line);
+            let start = doc.storage().line_start(line);
+            let mut removed = 0usize;
+            for c in text.chars() {
+                if c == ' ' && removed < tab_width {
+                    removed += 1;
+                } else if c == '\t' && removed == 0 {
+                    removed = 1;
+                    break;
+                } else {
+                    break;
+                }
+            }
+            if removed == 0 {
+                continue;
+            }
+            let is_primary = primary_lines.contains(&line);
+            match caret_on_line(doc, line) {
+                Some(pos) if pos >= start + removed => {
+                    let slice = doc.storage().slice_chars(start + removed, pos);
+                    edits.push(CaretEdit::new(start..pos, slice, is_primary));
+                }
+                _ => {
+                    edits.push(CaretEdit::delete(start..start + removed, false).text_only());
+                }
+            }
+        }
+    }
+    if edits.is_empty() {
+        return false;
+    }
+    doc.apply_caret_edits(edits, TxKind::Other)
+}
+
 /// Indent every selected line by one unit, or insert a unit at the cursor.
 pub fn indent(doc: &mut Document, unit: &str) -> bool {
+    if doc.has_multiple_carets() {
+        return indent_multi(doc, unit);
+    }
     if doc.has_selection() {
         let lines = selected_lines(doc);
         let mut edits = Vec::new();
@@ -280,6 +652,9 @@ pub fn indent(doc: &mut Document, unit: &str) -> bool {
 /// Remove one indent level from every selected line, or one tab stop before the
 /// cursor.
 pub fn dedent(doc: &mut Document, tab_width: usize) -> bool {
+    if doc.has_multiple_carets() {
+        return dedent_multi(doc, tab_width);
+    }
     let had_selection = doc.has_selection();
     let lines = if had_selection {
         selected_lines(doc)

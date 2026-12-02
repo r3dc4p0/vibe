@@ -13,6 +13,7 @@
 //! | [`search`]     | query model, literal/regex matching, replacement           |
 //! | [`filesystem`] | loading, atomic saving, encoding and line endings          |
 //! | [`commands`]   | command registry, metadata and dispatch                    |
+//! | [`cli`]        | argument parsing                                           |
 //! | [`keymap`]     | key chord parsing and binding resolution                   |
 //! | [`keyreport`]  | which shortcuts the host terminal takes or merges          |
 //! | [`input`]      | terminal event normalisation                               |
@@ -29,6 +30,7 @@
 pub mod app;
 pub mod autopair;
 pub mod buffer;
+pub mod cli;
 pub mod clipboard;
 pub mod commands;
 pub mod config;

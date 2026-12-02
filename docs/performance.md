@@ -7,9 +7,10 @@
   codegen-units 1, debug symbols on.
 - **Benchmarks**: Criterion (`benches/core_bench.rs`), warm-up 1 s, measurement
   3 s. Run with `cargo bench`. Set `VIBE_BENCH_SMALL=1` to skip the 100 MiB cases.
-- **Startup**: measured separately by spawning the release binary inside a
-  pseudo-terminal with `--smoke` (start, draw one frame, exit) and timing
-  wall-clock from `fork` to process exit, 25 runs.
+- **Startup**: measured by `scripts/measure.sh`, which spawns the release binary
+  inside a pseudo-terminal with `--smoke` (start, draw one frame, exit) and times
+  wall-clock from spawn to exit. The script is in the repository so the number can
+  be re-run rather than trusted; it prints min, median, p95 and max.
 
 Nothing here is a synthetic microbenchmark of a function that the editor does not
 call: every case goes through the same code path the UI uses.
@@ -20,13 +21,25 @@ call: every case goes through the same code path the UI uses.
 
 | Case | Time |
 | --- | --- |
-| Launch → first frame → exit (pty, median of 25) | **7.0 ms** (min 6.3, p95 8.0) |
-| Process spawn + config load + `--print-config` | 7.1 ms |
+| Launch → first frame → exit (pty, 25 runs, 2026-12-01) | **32.5 ms** (min 30.1, p95 36.1) |
+| `script -q /dev/null /bin/true` (harness floor) | 3.5 ms |
+| `vibe --version` (process, linking, no terminal) | 4.5 ms |
+| `script` + `vibe --version` | 7.3 ms |
 | `App` construction with an empty buffer | 19.4 µs |
 | Configuration defaults | 33 ns |
 
-The 7 ms is almost entirely process spawn and dynamic linking: a baseline
-`--version` run costs 6.9 ms on the same machine. Vibe's own work before the first
+Read the breakdown rather than the headline. About 7 ms is the pseudo-terminal
+harness plus process spawn and dynamic linking (`--version` under `script`). The
+remaining ~25 ms is the work that only a real start does: terminal mode setup,
+the clipboard backend, the filesystem watcher, the recovery scan and the first
+frame. That is the number to attack if startup is ever a complaint, and it is
+comfortably inside the 100 ms budget.
+
+An earlier revision of this page reported 7.0 ms for the same case. That figure
+came from a build before terminal staging, per-process recovery and the loader
+pool existed, and it was not reproducible with the current binary; it has been
+replaced rather than explained away. Startup numbers are only comparable when
+they come from the same script, the same binary and the same machine. Vibe's own work before the first
 frame is therefore well under 1 ms, and the 100 ms budget is met with two orders
 of magnitude of headroom.
 

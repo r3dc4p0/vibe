@@ -1,13 +1,16 @@
 [package]
 name = "vibe"
-version = "0.15.1"
+version = "0.16.0"
 edition = "2021"
-rust-version = "1.82"
+rust-version = "1.91"
 description = "Vibe — a modern, fast terminal text editor with familiar keyboard shortcuts"
 license = "MIT"
 keywords = ["editor", "tui", "terminal", "text"]
 categories = ["command-line-utilities", "text-editors"]
 readme = "README.md"
+repository = "https://github.com/r3dc4p0/vibe"
+homepage = "https://r3dc4p0.github.io/vibe/"
+documentation = "https://r3dc4p0.github.io/vibe/manual.html"
 
 [[bin]]
 name = "vibe"
@@ -42,6 +45,7 @@ tracing-appender = "0.2"
 arboard = { version = "3", default-features = false }
 dirs = "6"
 notify = "8"
+rustix = { version = "1.1", default-features = false, features = ["fs", "std"] }
 signal-hook = "0.3"
 
 # Text utilities
@@ -50,9 +54,11 @@ regex = "1"
 unicode-width = "0.2"
 unicode-segmentation = "1"
 thiserror = "2"
+ignore = "0.4"
 
 [dev-dependencies]
 criterion = { version = "0.7", default-features = false, features = ["cargo_bench_support"] }
+libc = "0.2"
 proptest = "1"
 tempfile = "3"
 

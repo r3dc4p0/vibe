@@ -191,6 +191,25 @@ impl App {
             return;
         }
 
+        // A document inside the open comparison must not change underneath
+        // the row list: the rows would describe one revision while the drawn
+        // text is another. Flag it and let the reader close the view first.
+        if self.diff.as_ref().is_some_and(|view| {
+            self.buffers
+                .get(view.left)
+                .is_some_and(|doc| doc.id() == id)
+                || self
+                    .buffers
+                    .get(view.right)
+                    .is_some_and(|doc| doc.id() == id)
+        }) {
+            self.flag_external_change(
+                idx,
+                format!("{name} changed on disk; close the comparison to reload"),
+            );
+            return;
+        }
+
         if self.buffers[idx].is_modified() {
             self.flag_external_change(idx, format!("{name} changed on disk; your edits are kept"));
             return;

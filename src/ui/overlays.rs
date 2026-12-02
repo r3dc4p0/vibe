@@ -84,6 +84,14 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<(u16, u16)> {
             let r = draw_key_report(buf, area, &theme, deco, &mut k);
             (r, Overlay::KeyReport(k))
         }
+        Overlay::Messages(mut m) => {
+            let r = draw_messages(buf, area, &theme, deco, &mut m, &app.ui.messages);
+            (r, Overlay::Messages(m))
+        }
+        Overlay::Recovery(mut state) => {
+            let r = draw_recovery(buf, area, &theme, deco, &mut state);
+            (r, Overlay::Recovery(state))
+        }
     };
 
     app.ui.overlay = restored;
@@ -536,6 +544,200 @@ fn draw_help(
         );
     }
     None
+}
+
+/// The message centre: every message this session, newest last.
+///
+/// The toast stack above the hints bar shows the newest three for a few
+/// seconds. This is where the ones that mattered still are: a save that failed
+/// while the user was looking at another pane, a recovery warning, a refused
+/// command. Errors are drawn in the error colour so the list can be scanned
+/// rather than read.
+fn draw_messages(
+    buf: &mut Buffer,
+    area: Rect,
+    theme: &Theme,
+    deco: Deco,
+    state: &mut super::MessageLogState,
+    messages: &[crate::ui::Message],
+) -> Option<(u16, u16)> {
+    let rect = centered(area, 80, 70);
+    let title = if messages.is_empty() {
+        "Messages — none yet, Esc to close".to_string()
+    } else {
+        format!("Messages — {} this session, Esc to close", messages.len())
+    };
+    let inner = panel(buf, rect, &title, theme, deco);
+    if inner.height == 0 || inner.width == 0 {
+        return None;
+    }
+    // Newest at the bottom, the way a log reads, but scrolled to the end when
+    // it opens: the message the user is looking for is almost always the last
+    // one.
+    let rows = inner.height as usize;
+    let max_scroll = messages.len().saturating_sub(rows);
+    if state.scroll == 0 {
+        state.scroll = max_scroll;
+    }
+    if state.scroll > max_scroll {
+        state.scroll = max_scroll;
+    }
+
+    if messages.is_empty() {
+        buf.set_string(
+            inner.x,
+            inner.y,
+            fit(
+                "  Nothing has been reported yet. Errors and warnings stay here.",
+                inner.width as usize,
+            ),
+            Style::default().fg(theme.dim).bg(theme.overlay_bg),
+        );
+        return None;
+    }
+
+    for row in 0..inner.height {
+        let idx = state.scroll + row as usize;
+        let Some(msg) = messages.get(idx) else {
+            break;
+        };
+        let color = match msg.level {
+            crate::ui::Level::Info => theme.info,
+            crate::ui::Level::Success => theme.success,
+            crate::ui::Level::Warn => theme.warn,
+            crate::ui::Level::Error => theme.error,
+        };
+        let age = msg.age().as_secs();
+        let when = if age < 60 {
+            format!("{age}s")
+        } else if age < 3_600 {
+            format!("{}m", age / 60)
+        } else {
+            format!("{}h", age / 3_600)
+        };
+        let head = format!(" {:>5} {:<5} ", when, msg.label());
+        let text = fit(
+            &msg.text,
+            (inner.width as usize).saturating_sub(head.chars().count() + 1),
+        );
+        buf.set_string(
+            inner.x,
+            inner.y + row,
+            &head,
+            Style::default()
+                .fg(color)
+                .bg(theme.overlay_bg)
+                .add_modifier(Modifier::BOLD),
+        );
+        buf.set_string(
+            inner.x + head.len() as u16,
+            inner.y + row,
+            &text,
+            Style::default().fg(theme.fg).bg(theme.overlay_bg),
+        );
+    }
+    None
+}
+
+/// The recovery centre: what a crash left behind, before it is restored.
+///
+/// Nothing here is destructive. A row that is not chosen stays on disk and is
+/// offered again next time, which is why there is no delete key: one keystroke
+/// in a list of somebody's unsaved work should not be able to erase it.
+fn draw_recovery(
+    buf: &mut Buffer,
+    area: Rect,
+    theme: &Theme,
+    deco: Deco,
+    state: &mut super::RecoveryState,
+) -> Option<(u16, u16)> {
+    let rect = centered(area, 84, 70);
+    let title = format!(
+        "Recover Unsaved Work — {} found, Enter restores, Esc later",
+        state.entries.len()
+    );
+    let inner = panel(buf, rect, &title, theme, deco);
+    if inner.height == 0 || inner.width == 0 {
+        return None;
+    }
+    let rows = inner.height as usize;
+    let max_scroll = state.entries.len().saturating_sub(rows);
+    if state.selected >= state.entries.len() {
+        state.selected = state.entries.len().saturating_sub(1);
+    }
+    if state.selected < state.scroll {
+        state.scroll = state.selected;
+    } else if state.selected >= state.scroll + rows {
+        state.scroll = state.selected + 1 - rows;
+    }
+    state.scroll = state.scroll.min(max_scroll);
+
+    for row in 0..inner.height {
+        let idx = state.scroll + row as usize;
+        let Some(entry) = state.entries.get(idx) else {
+            break;
+        };
+        let selected = idx == state.selected;
+        let bg = if selected {
+            theme.overlay_sel_bg
+        } else {
+            theme.overlay_bg
+        };
+        let fg = if selected {
+            theme.overlay_sel_fg
+        } else {
+            theme.fg
+        };
+        let marker = if entry.marked { "[x]" } else { "[ ]" };
+        let age = human_age(entry.age);
+        let head = format!(" {marker} {:>8} {:>9} ", age, human_size(entry.bytes));
+        let room = (inner.width as usize).saturating_sub(head.chars().count() + 2);
+        let tail = format!("{}  {}", fit(&entry.label(), room), entry.preview);
+        buf.set_string(
+            inner.x,
+            inner.y + row,
+            &head,
+            Style::default()
+                .fg(if entry.marked {
+                    theme.success
+                } else {
+                    theme.dim
+                })
+                .bg(bg),
+        );
+        let tail_style = Style::default().fg(fg).bg(bg);
+        buf.set_string(
+            inner.x + head.len() as u16,
+            inner.y + row,
+            &tail,
+            tail_style,
+        );
+    }
+    None
+}
+
+/// "3m", "2h", "4d" — enough to tell one crash from another.
+fn human_age(age: std::time::Duration) -> String {
+    let secs = age.as_secs();
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3_600 {
+        format!("{}m", secs / 60)
+    } else if secs < 86_400 {
+        format!("{}h", secs / 3_600)
+    } else {
+        format!("{}d", secs / 86_400)
+    }
+}
+
+fn human_size(bytes: usize) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KiB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+    }
 }
 
 /// The key report: the list, a rule, and the key that last arrived.

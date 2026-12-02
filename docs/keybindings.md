@@ -30,7 +30,15 @@ Every open file is watched. When another program writes to it, a buffer with no
 unsaved changes reloads itself and keeps the caret and the scroll where they
 were; a buffer with unsaved changes is never overwritten — it takes a
 `⚠ changed on disk` in the status bar, and `Ctrl+Shift+R` is the reload once you
-have decided. Turn the watch off with `files.watch_external_changes = false`.
+have decided. A deleted file is kept in memory the same way and is never
+recreated without an explicit choice.
+
+Saving over an external change opens `Overwrite`, `Reload from disk`, `Compare`
+and `Cancel`, with Cancel selected. Compare is read-only: the dirty buffer is
+shown against a point-in-time disk snapshot (or an explicitly labelled missing
+file); closing it leaves the dirty buffer and any pending quit untouched, so the
+save decision must be retried. Turn the watch off with
+`files.watch_external_changes = false`.
 
 ## Editing
 

@@ -138,23 +138,37 @@ fn rgb(hex: &str) -> Option<Color> {
     Some(Color::Rgb(r, g, b))
 }
 
-/// Parse a colour from configuration. Accepts `#rrggbb` and a few names.
+/// Parse a colour from configuration.
+///
+/// Accepts `#rrggbb` and the sixteen ANSI names, in the spellings people
+/// actually write: `darkgray` and `darkgrey`, `bright_black` and
+/// `bright-black`. The dim eight are the normal ANSI colours; the bright eight
+/// are what a terminal shows for the bold/intense variant, which is why
+/// `lightred` and `bright_red` mean the same thing here.
 pub fn parse_color(value: &str) -> Option<Color> {
     let v = value.trim();
     if let Some(c) = rgb(v) {
         return Some(c);
     }
-    match v.to_ascii_lowercase().as_str() {
-        "black" => Some(Color::Black),
-        "red" => Some(Color::Red),
-        "green" => Some(Color::Green),
-        "yellow" => Some(Color::Yellow),
-        "blue" => Some(Color::Blue),
-        "magenta" => Some(Color::Magenta),
-        "cyan" => Some(Color::Cyan),
+    // `bright-red`, `bright_red`, `brightred` and `BRIGHT RED` are one name.
+    let normalised = v.to_ascii_lowercase().replace(['-', '_', ' '], "");
+    match normalised.as_str() {
+        "black" | "darkblack" => Some(Color::Black),
+        "red" | "darkred" => Some(Color::Red),
+        "green" | "darkgreen" => Some(Color::Green),
+        "yellow" | "darkyellow" | "olive" => Some(Color::Yellow),
+        "blue" | "darkblue" => Some(Color::Blue),
+        "magenta" | "darkmagenta" | "purple" => Some(Color::Magenta),
+        "cyan" | "darkcyan" | "teal" => Some(Color::Cyan),
         "gray" | "grey" => Some(Color::Gray),
-        "darkgray" | "darkgrey" => Some(Color::DarkGray),
-        "white" => Some(Color::White),
+        "darkgray" | "darkgrey" | "brightblack" | "lightblack" => Some(Color::DarkGray),
+        "brightred" | "lightred" => Some(Color::LightRed),
+        "brightgreen" | "lightgreen" => Some(Color::LightGreen),
+        "brightyellow" | "lightyellow" => Some(Color::LightYellow),
+        "brightblue" | "lightblue" => Some(Color::LightBlue),
+        "brightmagenta" | "lightmagenta" => Some(Color::LightMagenta),
+        "brightcyan" | "lightcyan" => Some(Color::LightCyan),
+        "white" | "brightwhite" | "lightwhite" => Some(Color::White),
         "reset" | "default" => Some(Color::Reset),
         _ => None,
     }
@@ -177,7 +191,7 @@ impl Theme {
             fg: Color::Rgb(0xd7, 0xdb, 0xe3),
             dim: Color::Rgb(0x7c, 0x86, 0x96),
 
-            gutter_fg: Color::Rgb(0x4a, 0x51, 0x60),
+            gutter_fg: Color::Rgb(0x60, 0x69, 0x80),
             gutter_active_fg: Color::Rgb(0xc8, 0xa0, 0x5a),
             gutter_bg: Color::Rgb(0x14, 0x17, 0x1e),
 
@@ -245,7 +259,7 @@ impl Theme {
                 function: Color::Rgb(0x8f, 0xbc, 0xc8),
                 string: Color::Rgb(0x9e, 0xc4, 0x7a),
                 number: Color::Rgb(0xd8, 0xa8, 0x4f),
-                comment: Color::Rgb(0x5c, 0x67, 0x78),
+                comment: Color::Rgb(0x7c, 0x86, 0x96),
                 operator: Color::Rgb(0xa8, 0xb0, 0xc0),
                 punctuation: Color::Rgb(0x8b, 0x93, 0xa5),
                 attribute: Color::Rgb(0xd7, 0xdb, 0xe3),
@@ -262,9 +276,9 @@ impl Theme {
 
             bg: Color::Rgb(0xfa, 0xfa, 0xf7),
             fg: Color::Rgb(0x2b, 0x30, 0x38),
-            dim: Color::Rgb(0x8a, 0x90, 0x9a),
+            dim: Color::Rgb(0x6b, 0x72, 0x80),
 
-            gutter_fg: Color::Rgb(0xb2, 0xb8, 0xc2),
+            gutter_fg: Color::Rgb(0x8a, 0x90, 0x9a),
             gutter_active_fg: Color::Rgb(0x9a, 0x6b, 0x1e),
             gutter_bg: Color::Rgb(0xfa, 0xfa, 0xf7),
 
@@ -275,7 +289,7 @@ impl Theme {
             tab_active_bg: Color::Rgb(0xfa, 0xfa, 0xf7),
             tab_active_fg: Color::Rgb(0x1a, 0x1d, 0x22),
             tab_inactive_bg: Color::Rgb(0xe2, 0xe2, 0xdc),
-            tab_inactive_fg: Color::Rgb(0x8a, 0x90, 0x9a),
+            tab_inactive_fg: Color::Rgb(0x5c, 0x62, 0x6c),
 
             statusbar_bg: Color::Rgb(0xe9, 0xe9, 0xe3),
             statusbar_fg: Color::Rgb(0x4a, 0x50, 0x5a),
@@ -284,7 +298,7 @@ impl Theme {
             pill_bg: Color::Rgb(0xe2, 0xe2, 0xdb),
 
             hint_bg: Color::Rgb(0xdc, 0xdc, 0xd6),
-            hint_fg: Color::Rgb(0x6b, 0x72, 0x80),
+            hint_fg: Color::Rgb(0x57, 0x5d, 0x67),
 
             selection_bg: Color::Rgb(0xd6, 0xe4, 0xf5),
             selection_fg: Color::Rgb(0x1a, 0x1d, 0x22),
@@ -305,7 +319,7 @@ impl Theme {
             overlay_title: Color::Rgb(0x1f, 0x6f, 0x96),
 
             error: Color::Rgb(0xb3, 0x2d, 0x3a),
-            warn: Color::Rgb(0x9a, 0x6b, 0x1e),
+            warn: Color::Rgb(0x8f, 0x62, 0x19),
             info: Color::Rgb(0x1f, 0x6f, 0x96),
             success: Color::Rgb(0x2f, 0x7a, 0x4f),
 
@@ -323,7 +337,7 @@ impl Theme {
                 function: Color::Rgb(0x2f, 0x6f, 0x7a),
                 string: Color::Rgb(0x3f, 0x7a, 0x2f),
                 number: Color::Rgb(0x9a, 0x6b, 0x1e),
-                comment: Color::Rgb(0x8a, 0x90, 0x9a),
+                comment: Color::Rgb(0x6b, 0x72, 0x80),
                 operator: Color::Rgb(0x4a, 0x50, 0x5a),
                 punctuation: Color::Rgb(0x6a, 0x70, 0x7a),
                 attribute: Color::Rgb(0x2b, 0x30, 0x38),
@@ -337,6 +351,10 @@ impl Theme {
         match name.to_ascii_lowercase().as_str() {
             "dark" | "vibe-dark" | "default" => Some(Self::dark()),
             "light" | "vibe-light" => Some(Self::light()),
+            // A palette for people who cannot read the default one: every text
+            // colour here clears WCAG AA against the surface it is drawn on,
+            // and the body text clears AAA.
+            "contrast" | "vibe-contrast" | "high-contrast" => Some(Self::high_contrast()),
             // The names from before the rename. The configuration file moves
             // with the directory, so it still says `theme = "vela-dark"`, and
             // an unknown name would fall back to the default and silently turn
@@ -349,7 +367,92 @@ impl Theme {
 
     /// Names of the built-in themes.
     pub fn builtin_names() -> &'static [&'static str] {
-        &["vibe-dark", "vibe-light"]
+        &["vibe-dark", "vibe-light", "vibe-contrast"]
+    }
+
+    /// A palette built for legibility rather than for taste.
+    ///
+    /// Same layout, same accents, no colour that exists only to be subtle:
+    /// black background, white text, and every dim shade lifted until it clears
+    /// WCAG AA on the surface behind it. The contrast ratios are asserted in
+    /// `theme::tests::the_contrast_theme_is_actually_high_contrast`, because a
+    /// theme that claims accessibility without measuring it is a theme that
+    /// will drift.
+    pub fn high_contrast() -> Self {
+        let mut t = Self::dark();
+        t.name = "vibe-contrast".to_string();
+        t.dark = true;
+
+        t.bg = Color::Rgb(0x00, 0x00, 0x00);
+        t.fg = Color::Rgb(0xff, 0xff, 0xff);
+        t.dim = Color::Rgb(0xc0, 0xc0, 0xc0);
+
+        t.gutter_fg = Color::Rgb(0xb0, 0xb0, 0xb0);
+        t.gutter_active_fg = Color::Rgb(0xff, 0xd7, 0x5f);
+        t.gutter_bg = Color::Rgb(0x00, 0x00, 0x00);
+
+        t.topbar_bg = Color::Rgb(0x00, 0x00, 0x00);
+        t.topbar_fg = Color::Rgb(0xff, 0xff, 0xff);
+        t.topbar_accent = Color::Rgb(0x7f, 0xd7, 0xff);
+
+        t.tab_active_bg = Color::Rgb(0x00, 0x00, 0x00);
+        t.tab_active_fg = Color::Rgb(0xff, 0xff, 0xff);
+        t.tab_inactive_bg = Color::Rgb(0x1a, 0x1a, 0x1a);
+        t.tab_inactive_fg = Color::Rgb(0xd0, 0xd0, 0xd0);
+
+        t.statusbar_bg = Color::Rgb(0x00, 0x00, 0x00);
+        t.statusbar_fg = Color::Rgb(0xff, 0xff, 0xff);
+        t.statusbar_accent = Color::Rgb(0x7f, 0xd7, 0xff);
+        t.statusbar_away = Color::Rgb(0xff, 0xd7, 0x5f);
+        t.pill_bg = Color::Rgb(0x1a, 0x1a, 0x1a);
+
+        t.hint_bg = Color::Rgb(0x1a, 0x1a, 0x1a);
+        t.hint_fg = Color::Rgb(0xd0, 0xd0, 0xd0);
+
+        t.selection_bg = Color::Rgb(0x00, 0x5f, 0x87);
+        t.selection_fg = Color::Rgb(0xff, 0xff, 0xff);
+        t.cursor_line_bg = Color::Rgb(0x14, 0x14, 0x14);
+        t.cursor_fg = Color::Rgb(0x00, 0x00, 0x00);
+        t.cursor_bg = Color::Rgb(0xff, 0xff, 0xff);
+
+        t.match_bg = Color::Rgb(0x7a, 0x5c, 0x00);
+        t.match_fg = Color::Rgb(0xff, 0xff, 0xff);
+        t.current_match_bg = Color::Rgb(0xb0, 0x85, 0x00);
+
+        t.border = Color::Rgb(0x80, 0x80, 0x80);
+        t.line = Color::Rgb(0x55, 0x55, 0x55);
+        t.mark = Color::Rgb(0xff, 0xd7, 0x5f);
+        t.overlay_bg = Color::Rgb(0x0a, 0x0a, 0x0a);
+        t.overlay_sel_bg = Color::Rgb(0x00, 0x5f, 0x87);
+        t.overlay_sel_fg = Color::Rgb(0xff, 0xff, 0xff);
+        t.overlay_title = Color::Rgb(0x7f, 0xd7, 0xff);
+
+        t.error = Color::Rgb(0xff, 0x80, 0x80);
+        t.warn = Color::Rgb(0xff, 0xd7, 0x5f);
+        t.info = Color::Rgb(0x7f, 0xd7, 0xff);
+        t.success = Color::Rgb(0x7d, 0xff, 0x9e);
+
+        t.bracket_match = Color::Rgb(0xff, 0xd7, 0x5f);
+        t.indent_guide = Color::Rgb(0x5a, 0x5a, 0x5a);
+
+        t.diff_add_bg = Color::Rgb(0x0d, 0x2f, 0x16);
+        t.diff_del_bg = Color::Rgb(0x3a, 0x0f, 0x14);
+        t.diff_filler_bg = Color::Rgb(0x10, 0x10, 0x10);
+
+        t.syntax = SyntaxColors {
+            keyword: Color::Rgb(0xff, 0x9e, 0xe6),
+            type_: Color::Rgb(0x7f, 0xd7, 0xff),
+            constant: Color::Rgb(0xff, 0xd7, 0x5f),
+            function: Color::Rgb(0x7d, 0xff, 0xd7),
+            string: Color::Rgb(0x9d, 0xff, 0x8a),
+            number: Color::Rgb(0xff, 0xd7, 0x5f),
+            comment: Color::Rgb(0xb0, 0xb0, 0xb0),
+            operator: Color::Rgb(0xff, 0xff, 0xff),
+            punctuation: Color::Rgb(0xd8, 0xd8, 0xd8),
+            attribute: Color::Rgb(0xff, 0xff, 0xff),
+            heading: Color::Rgb(0x7f, 0xd7, 0xff),
+        };
+        t
     }
 
     /// Apply `key = "#rrggbb"` overrides from configuration.
@@ -469,6 +572,41 @@ mod tests {
     }
 
     #[test]
+    fn every_documented_ansi_name_resolves() {
+        // `config.example.toml` promises the sixteen ANSI names; a name that
+        // does not resolve is silently ignored by `apply_overrides`, so the
+        // documentation would quietly be a lie.
+        for name in [
+            "black",
+            "red",
+            "green",
+            "yellow",
+            "blue",
+            "magenta",
+            "cyan",
+            "gray",
+            "darkgray",
+            "lightred",
+            "lightgreen",
+            "lightyellow",
+            "lightblue",
+            "lightmagenta",
+            "lightcyan",
+            "white",
+        ] {
+            assert!(parse_color(name).is_some(), "{name} must resolve");
+        }
+        // Spelling variants, because a config file is written by hand.
+        assert_eq!(parse_color("BRIGHT-RED"), Some(Color::LightRed));
+        assert_eq!(parse_color("bright_green"), Some(Color::LightGreen));
+        assert_eq!(parse_color("Light Blue"), Some(Color::LightBlue));
+        // The dim/bright distinction survives: these are not the same colour.
+        assert_ne!(parse_color("red"), parse_color("lightred"));
+        assert_eq!(parse_color("white"), Some(Color::White));
+        assert_eq!(parse_color("grey"), Some(Color::Gray));
+    }
+
+    #[test]
     fn overrides_apply_and_report_unknown() {
         let mut t = Theme::dark();
         let mut map = BTreeMap::new();
@@ -489,5 +627,118 @@ mod tests {
         assert!(dark.dark && !light.dark);
         assert!(Theme::by_name("light").is_some());
         assert!(Theme::by_name("missing").is_none());
+    }
+
+    /// WCAG relative luminance of a colour, or `None` for a non-RGB one.
+    fn luminance(c: Color) -> Option<f64> {
+        let Color::Rgb(r, g, b) = c else {
+            return None;
+        };
+        let channel = |v: u8| {
+            let v = f64::from(v) / 255.0;
+            if v <= 0.039_28 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        Some(0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b))
+    }
+
+    fn contrast(a: Color, b: Color) -> f64 {
+        let (a, b) = (luminance(a).expect("rgb"), luminance(b).expect("rgb"));
+        let (hi, lo) = if a > b { (a, b) } else { (b, a) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    /// Text pairs that must clear WCAG AA, with the surface behind them.
+    ///
+    /// AA for normal text is 4.5:1; the gutter is a non-text affordance and is
+    /// held to 3:1. These are the pairs a reader actually reads, not every
+    /// colour in the palette — a border does not need to be legible.
+    fn aa_pairs(t: &Theme) -> Vec<(&'static str, Color, Color, f64)> {
+        vec![
+            ("body text", t.fg, t.bg, 4.5),
+            ("secondary text", t.dim, t.bg, 4.5),
+            ("line numbers", t.gutter_fg, t.gutter_bg, 3.0),
+            ("active tab", t.tab_active_fg, t.tab_active_bg, 4.5),
+            ("inactive tab", t.tab_inactive_fg, t.tab_inactive_bg, 4.5),
+            ("status bar", t.statusbar_fg, t.statusbar_bg, 4.5),
+            ("hint bar", t.hint_fg, t.hint_bg, 4.5),
+            ("selection", t.selection_fg, t.selection_bg, 4.5),
+            ("palette selection", t.overlay_sel_fg, t.overlay_sel_bg, 4.5),
+            ("overlay title", t.overlay_title, t.overlay_bg, 4.5),
+            ("comments", t.syntax.comment, t.bg, 4.5),
+            ("errors", t.error, t.bg, 4.5),
+            ("warnings", t.warn, t.bg, 4.5),
+            ("info", t.info, t.bg, 4.5),
+            ("success", t.success, t.bg, 4.5),
+        ]
+    }
+
+    #[test]
+    fn the_default_themes_clear_aa_for_text() {
+        // The contrast theme was measured from the start; these two were not, and
+        // measurement found seven pairs below AA — every one of them a shade that
+        // was chosen to be quiet. Quiet is not the same as unreadable.
+        let mut failures = Vec::new();
+        for theme in [Theme::dark(), Theme::light()] {
+            for (what, fg, bg, floor) in aa_pairs(&theme) {
+                let ratio = contrast(fg, bg);
+                if ratio < floor {
+                    failures.push(format!(
+                        "{}: {what} is {ratio:.2}:1, below the {floor}:1 floor",
+                        theme.name
+                    ));
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "{} pair(s) below AA:\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
+    }
+
+    #[test]
+    fn the_contrast_theme_is_actually_high_contrast() {
+        // Measured, not claimed. 7:1 is WCAG AAA for body text and 4.5:1 is AA
+        // for everything else; both are checked against the surface each colour
+        // is actually drawn on.
+        let t = Theme::high_contrast();
+        let pairs = [
+            ("fg on bg", t.fg, t.bg, 7.0),
+            ("dim on bg", t.dim, t.bg, 7.0),
+            ("line numbers on gutter", t.gutter_fg, t.gutter_bg, 7.0),
+            ("inactive tab", t.tab_inactive_fg, t.tab_inactive_bg, 4.5),
+            ("status bar", t.statusbar_fg, t.statusbar_bg, 7.0),
+            ("hints", t.hint_fg, t.hint_bg, 4.5),
+            ("selection", t.selection_fg, t.selection_bg, 4.5),
+            (
+                "selected palette row",
+                t.overlay_sel_fg,
+                t.overlay_sel_bg,
+                4.5,
+            ),
+            ("comments", t.syntax.comment, t.bg, 4.5),
+            ("keywords", t.syntax.keyword, t.bg, 4.5),
+            ("strings", t.syntax.string, t.bg, 4.5),
+            ("errors", t.error, t.bg, 4.5),
+            ("warnings", t.warn, t.bg, 4.5),
+            ("info", t.info, t.bg, 4.5),
+            ("success", t.success, t.bg, 4.5),
+        ];
+        for (what, fg, bg, minimum) in pairs {
+            let ratio = contrast(fg, bg);
+            assert!(
+                ratio >= minimum,
+                "{what}: {ratio:.2}:1 is below the {minimum}:1 floor"
+            );
+        }
+        assert_eq!(
+            Theme::by_name("vibe-contrast").map(|t| t.name),
+            Some("vibe-contrast".to_string())
+        );
     }
 }

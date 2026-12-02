@@ -530,6 +530,34 @@ fn a_buffer_with_no_file_has_nothing_to_compare() {
 }
 
 #[test]
+fn mutating_commands_are_refused_while_the_comparison_is_open() {
+    let scratch = Scratch::new();
+    let (old, _) = pair(&scratch);
+    let mut app = comparing(&scratch);
+    let before = app.buffers[0].text();
+
+    app.execute(Command::DeleteLine);
+    assert_eq!(app.buffers[0].text(), before, "the hidden buffer is intact");
+    assert!(app.diff_open(), "the comparison is still open");
+    assert!(
+        app.ui
+            .messages
+            .iter()
+            .any(|m| m.text.contains("Close the comparison")),
+        "the refusal is visible: {:?}",
+        app.ui.messages
+    );
+
+    // The file behind the comparison can change on disk; that must be
+    // reported, not silently reloaded under the row list.
+    std::fs::write(&old, "rewritten externally\nwith a different length\n").unwrap();
+    app.check_files_on_disk();
+    assert_eq!(app.buffers[0].text(), before, "no silent reload");
+    assert!(app.buffers[0].externally_modified());
+    assert!(app.diff_open());
+}
+
+#[test]
 fn the_engine_and_the_view_agree_about_the_rows() {
     // The view draws row `n` of each column, so a row list that skipped a line
     // would show a file with lines missing — and nothing else would notice.
@@ -547,4 +575,19 @@ fn the_engine_and_the_view_agree_about_the_rows() {
         view.rows.iter().filter(|r| r.kind == Kind::Changed).count(),
         1
     );
+}
+
+#[test]
+fn a_comparison_can_be_started_from_the_command_line() {
+    // The wiring `--diff` uses: open the first file, hand the second to the
+    // comparison. Small files load synchronously, so the view is up at once.
+    let scratch = Scratch::new();
+    let left = scratch.file("left.txt", "a\nb\n");
+    let right = scratch.file("right.txt", "a\nc\n");
+    let mut app = editor(scratch.path());
+    open(&mut app, &left);
+
+    app.compare_with_path(right);
+
+    assert!(app.diff_open(), "the comparison is open");
 }

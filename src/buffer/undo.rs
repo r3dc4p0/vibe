@@ -153,8 +153,24 @@ impl History {
         }
     }
 
+    /// Change the caps, trimming anything that no longer fits.
+    ///
+    /// Called when the editor learns the configured limits. Trimming here
+    /// rather than at the next push means a lowered cap takes effect
+    /// immediately instead of after the user happens to edit again.
+    pub fn set_limits(&mut self, limit_entries: usize, limit_bytes: usize) {
+        self.limit_entries = limit_entries.max(1);
+        self.limit_bytes = limit_bytes.max(1);
+        self.trim();
+    }
+
     pub fn can_undo(&self) -> bool {
         self.index > 0
+    }
+
+    /// The current caps, so a rebuilt history keeps the same budget.
+    pub fn limits(&self) -> (usize, usize) {
+        (self.limit_entries, self.limit_bytes)
     }
 
     pub fn can_redo(&self) -> bool {
@@ -172,6 +188,25 @@ impl History {
 
     pub fn mark_saved(&mut self) {
         self.saved_text = Some(self.text_applied);
+        self.barrier = true;
+    }
+
+    /// The number of applied text-changing steps.
+    ///
+    /// Captured when a save starts and handed back when it finishes, so a save
+    /// that overlapped with editing cannot claim the buffer is clean: only the
+    /// state that was actually written counts as saved.
+    pub fn epoch(&self) -> usize {
+        self.text_applied
+    }
+
+    /// Mark the buffer saved as of `epoch`, not as of now.
+    ///
+    /// If the user typed while the write was in flight, `text_applied` has moved
+    /// past `epoch` and the buffer stays dirty — which is the truth: the bytes
+    /// on disk are the older text.
+    pub fn mark_saved_at(&mut self, epoch: usize) {
+        self.saved_text = Some(epoch);
         self.barrier = true;
     }
 

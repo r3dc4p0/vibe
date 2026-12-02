@@ -164,6 +164,12 @@ pub struct CaretEdit {
     pub primary: bool,
     pub caret_back: usize,
     pub anchor_back: Option<usize>,
+    /// Whether this edit also places a caret.
+    ///
+    /// Line commands edit every line of a block but only the lines that hold a
+    /// caret should leave one behind: an indent of a five-line selection is five
+    /// edits and one caret, not five carets.
+    pub places_caret: bool,
 }
 
 impl CaretEdit {
@@ -174,6 +180,7 @@ impl CaretEdit {
             primary,
             caret_back: 0,
             anchor_back: None,
+            places_caret: true,
         }
     }
 
@@ -189,6 +196,12 @@ impl CaretEdit {
     /// text.
     pub fn leaving_caret_back(mut self, back: usize) -> Self {
         self.caret_back = back;
+        self
+    }
+
+    /// An edit that changes text without claiming a caret.
+    pub fn text_only(mut self) -> Self {
+        self.places_caret = false;
         self
     }
 
@@ -1467,7 +1480,9 @@ impl Document {
             };
             let pos = place(edit.caret_back);
             let anchor = edit.anchor_back.map(place);
-            placed.push((Caret { pos, anchor }, edit.primary));
+            if edit.places_caret {
+                placed.push((Caret { pos, anchor }, edit.primary));
+            }
             shift += inserted as isize - (end - start) as isize;
             plain.push(Edit::replace(edit.range.clone(), edit.text.clone()));
         }
@@ -1724,6 +1739,30 @@ impl Document {
         self.history.invalidate_save_point();
     }
 
+    /// The current save epoch, captured when an asynchronous save starts.
+    pub fn save_epoch(&self) -> usize {
+        self.history.epoch()
+    }
+
+    /// Mark saved as of a captured epoch rather than as of now.
+    ///
+    /// Used by an asynchronous save: the bytes on disk are the text as it was
+    /// when the save started, so anything typed since is still unsaved.
+    pub fn mark_saved_at(&mut self, epoch: usize) {
+        self.history.mark_saved_at(epoch);
+    }
+
+    /// Apply the configured undo caps.
+    ///
+    /// The limits live on the document rather than being read from `Config` at
+    /// each push so that a document restored from recovery or built by a worker
+    /// thread still honours them, and so the buffer does not have to reach back
+    /// into the application for a number it needs on every keystroke.
+    pub fn set_history_limits(&mut self, entries: usize, megabytes: usize) {
+        self.history
+            .set_limits(entries.max(1), megabytes.saturating_mul(1024 * 1024).max(1));
+    }
+
     /// Replace the whole content without creating undo history (used by
     /// reload-from-disk).
     pub fn reset_contents(&mut self, text: &str) {
@@ -1731,7 +1770,10 @@ impl Document {
         self.cursor = self.cursor.min(self.storage.len_chars());
         self.anchor = None;
         self.extra.clear();
-        self.history = undo::History::default();
+        // A reload keeps the document's history budget: the limits are a
+        // property of the document, not of the text that happens to be in it.
+        let (entries, bytes) = self.history.limits();
+        self.history = undo::History::new(entries, bytes);
         // The folds described text that no longer exists.
         self.folds.clear();
         self.revision += 1;
