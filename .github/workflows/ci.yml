@@ -38,10 +38,11 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --all-features -- -D warnings
 
-      # `--no-fail-fast` plus a summary on failure: when this job goes red, the
-      # failing test names and their output are attached to the run summary,
-      # which is readable without downloading the log. Debugging a red CI from a
-      # machine that cannot read its logs is otherwise guesswork.
+      # `--no-fail-fast` plus an annotation on failure: when this job goes red,
+      # the failing test names and their output are attached to the run as an
+      # error annotation, which is readable without downloading the log.
+      # Debugging a red CI from a machine that cannot read its logs is otherwise
+      # guesswork, and it cost an afternoon once already.
       - name: Test
         shell: bash
         run: |
@@ -49,12 +50,8 @@ jobs:
           cargo test --all-features --no-fail-fast 2>&1 | tee test-output.log
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
-            {
-              echo '### Failing tests'
-              echo '```'
-              grep -E "^(test .* FAILED|---- .* stdout ----|thread .* panicked|error\[|error:)" -A6 test-output.log | head -300
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
+            detail=$(grep -E "^(test .* FAILED|---- .* stdout ----|thread .* panicked|error\[|error:)" -A4 test-output.log | head -60 | tr '\n' '|' | cut -c1-3500)
+            echo "::error title=Failing tests::${detail}"
           fi
           exit "$status"
 
