@@ -339,7 +339,19 @@ fn atomic_save_preserves_user_xattrs() {
         "user.vibe.test"
     };
     let expected = vec![b'x'; 5000];
-    setxattr(&path, name, &expected, XattrFlags::empty()).expect("set fixture xattr");
+    if let Err(error) = setxattr(&path, name, &expected, XattrFlags::empty()) {
+        // Some filesystems cannot store user xattrs at all: tmpfs refuses with
+        // ENOSPC, overlayfs with EOPNOTSUPP. That is a property of where the
+        // test happens to run, not of the save, so the case is skipped and said
+        // out loud rather than reported as a failure of the editor.
+        match error {
+            rustix::io::Errno::NOSPC | rustix::io::Errno::NOTSUP | rustix::io::Errno::PERM => {
+                eprintln!("skipping: this filesystem cannot store {name} ({error})");
+                return;
+            }
+            other => panic!("set fixture xattr: {other}"),
+        }
+    }
 
     filesystem::save(&path, "new\n", Eol::Lf, Encoding::Utf8, false).expect("save fixture");
 
