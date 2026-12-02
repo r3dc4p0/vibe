@@ -254,7 +254,18 @@ fn drain(master: &mut File, timeout: Duration) -> Vec<u8> {
     out
 }
 
-fn wait_for_exit(child: &mut Child, timeout: Duration) -> ExitStatus {
+/// Wait for the child, draining its terminal the whole time.
+///
+/// Draining is not tidiness: a pseudo-terminal has a small buffer, and a child
+/// that writes more than fits blocks on the write and never exits. A panicking
+/// child with `RUST_BACKTRACE=1` — which CI sets — writes a backtrace far larger
+/// than that buffer, so a wait that does not read deadlocks until the timeout.
+fn wait_for_exit(
+    child: &mut Child,
+    master: &mut File,
+    timeout: Duration,
+    output: &mut Vec<u8>,
+) -> ExitStatus {
     let deadline = Instant::now() + timeout;
     loop {
         if let Some(status) = child.try_wait().expect("try_wait") {
@@ -265,6 +276,7 @@ fn wait_for_exit(child: &mut Child, timeout: Duration) -> ExitStatus {
             let _ = child.wait();
             panic!("child did not exit within {timeout:?}");
         }
+        output.extend(drain(master, Duration::from_millis(20)));
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -320,7 +332,12 @@ fn run_signal_case(signal: i32) {
     let sent = unsafe { libc::kill(child.id() as i32, signal) };
     assert_eq!(sent, 0, "kill: {}", io::Error::last_os_error());
 
-    let status = wait_for_exit(&mut child, Duration::from_secs(10));
+    let status = wait_for_exit(
+        &mut child,
+        &mut master,
+        Duration::from_secs(10),
+        &mut output,
+    );
     output.extend(drain(&mut master, Duration::from_secs(2)));
 
     assert_eq!(
@@ -361,7 +378,12 @@ fn terminal_bridge_consumes_signal_and_restores_once() {
         let sent = unsafe { libc::kill(child.id() as i32, signal) };
         assert_eq!(sent, 0, "kill: {}", io::Error::last_os_error());
 
-        let status = wait_for_exit(&mut child, Duration::from_secs(10));
+        let status = wait_for_exit(
+            &mut child,
+            &mut master,
+            Duration::from_secs(10),
+            &mut output,
+        );
         output.extend(drain(&mut master, Duration::from_secs(2)));
 
         assert_eq!(
@@ -389,7 +411,12 @@ fn terminal_explicit_restore_and_drop_write_teardown_once() {
 
         let mut output = read_with_deadline(&mut master, RESTORED, Duration::from_secs(10))
             .expect("child restores and reports");
-        let status = wait_for_exit(&mut child, Duration::from_secs(10));
+        let status = wait_for_exit(
+            &mut child,
+            &mut master,
+            Duration::from_secs(10),
+            &mut output,
+        );
         output.extend(drain(&mut master, Duration::from_secs(2)));
 
         assert_eq!(status.code(), Some(0), "clean child exit ({mode})");
@@ -408,7 +435,12 @@ fn terminal_panic_hook_restores_once() {
     let mut output = read_with_deadline(&mut master, READY, Duration::from_secs(10))
         .expect("child enters the terminal");
 
-    let status = wait_for_exit(&mut child, Duration::from_secs(10));
+    let status = wait_for_exit(
+        &mut child,
+        &mut master,
+        Duration::from_secs(10),
+        &mut output,
+    );
     output.extend(drain(&mut master, Duration::from_secs(2)));
 
     // The test harness catches the panic and exits 101 after our hook ran.
