@@ -31,5 +31,15 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install cargo-audit
         uses: taiki-e/install-action@cargo-audit
+      # `--deny warnings` is deliberate. An advisory against a dependency is a
+      # decision someone has to make — bump it, or ignore it in writing with a
+      # reason — and this job exists to force that decision. It is stricter than
+      # a clippy lint, which changes with every compiler release; advisories are
+      # about a specific known-bad state.
+      #
+      # This job found RUSTSEC-2026-0486 on its first run: rustix 1.1.5, an
+      # unsoundness in the xattr functions the save path calls. The lock file was
+      # updated to 1.1.6. A red run here means "look at this", not "the pipeline
+      # is broken".
       - name: Audit the lock file
         run: cargo audit --deny warnings
